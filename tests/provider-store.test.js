@@ -116,8 +116,16 @@ test('生成供应商环境变量并清掉继承的 CC Switch 值', () => {
   assert.equal(overrides.ANTHROPIC_DEFAULT_OPUS_MODEL, 'deepseek-v4-pro');
   assert.equal(overrides.ANTHROPIC_DEFAULT_FABLE_MODEL, 'deepseek-v4-flash');
   assert.equal(overrides.CLAUDE_CODE_SUBAGENT_MODEL, 'deepseek-v4-flash');
+  // CC Switch 的全局模型优先级高于分档模型，切换供应商时必须清空
+  assert.equal(overrides.ANTHROPIC_MODEL, '');
+  assert.equal(overrides.ANTHROPIC_SMALL_FAST_MODEL, '');
+  assert.equal(overrides.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME, '');
+  assert.equal(overrides.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME, '');
+  assert.equal(overrides.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME, '');
+  assert.equal(overrides.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME, '');
   assert.ok(unset.includes('ANTHROPIC_AUTH_TOKEN'));
   assert.ok(unset.includes('ANTHROPIC_BASE_URL'));
+  assert.ok(unset.includes('ANTHROPIC_MODEL'));
 });
 
 test('供应商没有模型映射时清空旧映射，回退到 CLI 默认模型', () => {
@@ -127,6 +135,7 @@ test('供应商没有模型映射时清空旧映射，回退到 CLI 默认模型
   assert.equal(overrides.ANTHROPIC_DEFAULT_HAIKU_MODEL, '');
   assert.equal(overrides.ANTHROPIC_DEFAULT_FABLE_MODEL, '');
   assert.equal(overrides.CLAUDE_CODE_SUBAGENT_MODEL, '');
+  assert.equal(overrides.ANTHROPIC_MODEL, '');
 });
 
 test('供应商没填 Key 时也要清空继承的鉴权值', () => {

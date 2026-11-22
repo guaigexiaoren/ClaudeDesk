@@ -91,6 +91,10 @@ function buildProviderEnv(profile, key) {
     'ANTHROPIC_CUSTOM_HEADERS',
     'ANTHROPIC_MODEL',
     'ANTHROPIC_SMALL_FAST_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME',
+    'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME',
     'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX',
     'CLAUDE_CODE_OAUTH_TOKEN',
@@ -111,6 +115,14 @@ function buildProviderEnv(profile, key) {
   overrides.CLAUDE_CODE_USE_VERTEX = '';
   overrides.CLAUDE_CODE_USE_GATEWAY = '';
   overrides.CLAUDE_CODE_OAUTH_TOKEN = '';
+  // CC Switch 会写全局 ANTHROPIC_MODEL 和自定义显示名，它们优先级高于分档模型；
+  // 切到自定义供应商时必须一并清空，否则旧模型名会被带到新地址（如 88API）。
+  overrides.ANTHROPIC_MODEL = '';
+  overrides.ANTHROPIC_SMALL_FAST_MODEL = '';
+  overrides.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME = '';
+  overrides.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = '';
+  overrides.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME = '';
+  overrides.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME = '';
   const models = profile.models || {};
   const anyModel = models.opus || models.sonnet || models.haiku || models.fable;
   if (!anyModel) {
