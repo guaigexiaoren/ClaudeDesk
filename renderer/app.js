@@ -565,8 +565,14 @@ function scrollToBottom(force = false) {
   // 回放历史时逐条滚动会触发大量布局计算，等整批渲染完再滚一次
   if (state.renderTarget || state.replaying) return;
   const el = els.messages;
+  // 有权限审批待处理时必须跟随到底部；否则后续内容把审批卡顶出视口，
+  // 用户只能看到卡片上半部分，找不到“批准并执行”按钮。
+  const hasPendingApproval =
+    state.uiMode === 'ticket' &&
+    state.activeKey &&
+    pendingTickets(state.activeKey).some((ticket) => ticket.kind === 'permission');
   const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-  if (force || nearBottom) el.scrollTop = el.scrollHeight;
+  if (force || nearBottom || hasPendingApproval) el.scrollTop = el.scrollHeight;
 }
 
 function removeWelcome() {
@@ -5927,7 +5933,8 @@ function renderPermissionInline(tickets) {
   }
 
   els.messages.appendChild(wrap);
-  scrollToBottom();
+  // 新审批卡追加后 nearBottom 判断会失效，直接滚到底部，保证按钮在视口内。
+  scrollToBottom(true);
 }
 
 function ticketSection(index, title, meta) {

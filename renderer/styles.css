@@ -132,6 +132,13 @@
   column-gap: 0;
 }
 
+/* 侧栏与对话列使用同一不透明底色，避免 vibrancy 透出桌面显得发灰 */
+:root[data-platform='darwin'] #sidebar {
+  background: var(--bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 :root[data-platform='darwin'] body:not(.sidebar-collapsed) #main {
   border-left: 0.5px solid var(--border);
 }
