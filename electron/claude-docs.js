@@ -240,7 +240,9 @@ async function scanClaudeDocs(root, options = {}) {
     }
   }
 
-  await walk(rootReal, 0, []);
+  // 从用户传入的路径开始遍历，保证 items.path 与返回的 root 一致；
+  // rootReal 只用于符号链接逃逸校验，避免 macOS 上出现 /var 与 /private/var 混用。
+  await walk(rootResolved, 0, []);
 
   items.sort((a, b) => {
     const left = a.relativePath.toLowerCase();
