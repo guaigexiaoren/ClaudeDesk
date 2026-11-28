@@ -14,6 +14,7 @@
   <body>
     <div id="app">
       <aside id="sidebar">
+        <div class="sidebar-titlebar" aria-hidden="true"></div>
         <button id="new-session" class="primary-button">＋ 新建会话</button>
 
         <div class="sidebar-section grow">
@@ -81,6 +82,21 @@
               <span class="trash-label">回收站</span>
               <span id="trash-count" class="trash-count">0</span>
             </button>
+            <button id="open-library" class="foot-button" title="资料库">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 3.1h3.1c.9 0 1.6.7 1.6 1.6v8.2c0-.7-.6-1.2-1.3-1.2H3z"></path>
+                <path d="M13 3.1H9.9c-.9 0-1.6.7-1.6 1.6v8.2c0-.7.6-1.2 1.3-1.2H13z"></path>
+              </svg>
+              <span>资料库</span>
+            </button>
             <button id="open-settings" class="foot-button" title="设置">
               <svg
                 viewBox="0 0 16 16"
@@ -107,6 +123,26 @@
       <main id="main">
         <header id="topbar">
           <div class="topbar-left">
+            <button
+              id="toggle-sidebar"
+              class="icon-button"
+              title="切换侧边栏 (Ctrl+\\)"
+              aria-label="切换侧边栏"
+              aria-pressed="false"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="3" width="12" height="10" rx="2"></rect>
+                <path d="M6 3v10"></path>
+              </svg>
+            </button>
             <span id="status-dot" class="dot idle"></span>
             <span id="session-title">新会话</span>
           </div>
@@ -162,6 +198,8 @@
           </div>
         </div>
 
+        <section id="approval-dock" class="approval-dock" hidden aria-live="polite"></section>
+
         <section id="plan-review" class="plan-review" hidden></section>
 
         <section id="question-review" class="question-review" hidden>
@@ -184,16 +222,82 @@
           <div id="error-bar" class="error-bar" hidden></div>
           <div id="slash-palette" class="slash-palette" hidden></div>
           <div id="attachment-bar" class="attachment-bar" hidden></div>
-          <div class="composer-row">
+          <div id="feedback-bar" class="feedback-bar" hidden>
+            <span>正在输入拒绝反馈 · Enter 提交，Esc 取消</span>
+            <button id="feedback-cancel" class="ghost-button" type="button">取消</button>
+          </div>
+          <div class="composer-box">
             <textarea
               id="input"
               rows="1"
               placeholder="给 Claude 发消息…"
               spellcheck="false"
             ></textarea>
-            <button id="attach" class="attach-button" title="添加图片或文件">📎</button>
-            <button id="stop" class="stop-button" hidden>■</button>
-            <button id="send" class="send-button">发送</button>
+            <div class="composer-toolbar">
+              <button
+                id="attach"
+                class="composer-icon-button"
+                title="添加图片或文件"
+                aria-label="添加图片或文件"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M8 3.5v9M3.5 8h9"></path>
+                </svg>
+              </button>
+              <div class="composer-toolbar-right">
+                <button
+                  id="stop"
+                  class="composer-icon-button stop-button"
+                  title="停止生成"
+                  aria-label="停止生成"
+                  hidden
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="4.5" y="4.5" width="7" height="7" rx="1.2"></rect>
+                  </svg>
+                </button>
+                <button id="send" class="send-button" title="发送" aria-label="发送">
+                  <svg
+                    class="icon-send"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 13V3M4.5 6.5 8 3l3.5 3.5"></path>
+                  </svg>
+                  <svg
+                    class="icon-insert"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    hidden
+                  >
+                    <path d="M8 3v7.5M4.5 7.5 8 11l3.5-3.5M3 13.5h10"></path>
+                  </svg>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </main>
@@ -286,26 +390,10 @@
               <div class="setting-row">
                 <span>外观</span>
                 <div id="theme-options" class="theme-options" role="group" aria-label="外观主题">
-                  <button type="button" class="theme-option" data-theme="dark">暖黑</button>
+                  <button type="button" class="theme-option" data-theme="system">跟随系统</button>
                   <button type="button" class="theme-option" data-theme="pure">纯黑</button>
-                  <button type="button" class="theme-option" data-theme="light">白色</button>
                 </div>
               </div>
-              <div class="setting-row">
-                <span>强调色</span>
-                <div
-                  id="accent-swatches"
-                  class="accent-swatches"
-                  role="group"
-                  aria-label="强调色"
-                ></div>
-                <span id="accent-name" class="setting-value"></span>
-              </div>
-              <label class="setting-row">
-                <span title="影响对话正文和左侧会话列表">字号</span>
-                <input id="font-size" type="range" min="12" max="20" step="1" title="影响对话正文和左侧会话列表" />
-                <span id="font-size-value" class="setting-value">14</span>
-              </label>
               <label class="setting-row">
                 <span>简洁对话</span>
                 <input id="concise-mode" type="checkbox" />
@@ -587,7 +675,136 @@
       </div>
     </div>
 
+    <div id="library-modal" class="modal" hidden>
+      <div class="settings-shell library-shell">
+        <aside class="settings-nav library-nav">
+          <h3>资料库</h3>
+          <button class="settings-tab active" data-library-tab="files" type="button">
+            <span>文件</span>
+            <span id="library-file-count" class="library-nav-count">0</span>
+          </button>
+          <button class="settings-tab" data-library-tab="snippets" type="button">
+            <span>常用片段</span>
+            <span id="library-snippet-count" class="library-nav-count">0</span>
+          </button>
+          <button class="settings-tab" data-library-tab="claude" type="button">
+            <span>Claude 文档</span>
+            <span id="library-claude-count" class="library-nav-count">—</span>
+          </button>
+        </aside>
+        <section class="settings-content">
+          <div class="library-panels">
+            <div class="library-panel" data-library-panel="files">
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4>文件</h4>
+                  <p>只记录原文件路径，不复制文件</p>
+                </div>
+                <div class="library-head-actions">
+                  <input
+                    id="library-file-search"
+                    class="session-search library-search"
+                    type="search"
+                    placeholder="搜索文件…"
+                    spellcheck="false"
+                  />
+                  <button id="library-add-files" class="primary-button small-button" type="button">
+                    ＋ 添加文件
+                  </button>
+                </div>
+              </header>
+              <div class="library-body">
+                <div class="library-list-column">
+                  <div id="library-file-list" class="library-list"></div>
+                  <div id="library-file-empty" class="empty-hint" hidden>
+                    资料库还是空的，点击「添加文件」导入本地文件。
+                  </div>
+                  <div id="library-file-bulk" class="library-bulkbar" hidden>
+                    <span id="library-file-bulk-count">已选 0 项</span>
+                    <button
+                      id="library-file-bulk-add"
+                      class="primary-button small-button"
+                      type="button"
+                    >
+                      加入对话
+                    </button>
+                  </div>
+                </div>
+                <aside id="library-file-preview" class="library-preview"></aside>
+              </div>
+            </div>
+
+            <div class="library-panel" data-library-panel="snippets" hidden>
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4>常用片段</h4>
+                  <p>收藏提示词、代码片段和常用文本</p>
+                </div>
+                <div class="library-head-actions">
+                  <input
+                    id="library-snippet-search"
+                    class="session-search library-search"
+                    type="search"
+                    placeholder="搜索片段…"
+                    spellcheck="false"
+                  />
+                  <button id="library-new-snippet" class="primary-button small-button" type="button">
+                    ＋ 新建片段
+                  </button>
+                </div>
+              </header>
+              <div class="library-body">
+                <div class="library-list-column">
+                  <div id="library-snippet-list" class="library-list"></div>
+                  <div id="library-snippet-empty" class="empty-hint" hidden>
+                    还没有常用片段，点击「新建片段」添加。
+                  </div>
+                </div>
+                <aside id="library-snippet-preview" class="library-preview"></aside>
+              </div>
+            </div>
+
+            <div class="library-panel" data-library-panel="claude" hidden>
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4>Claude 文档</h4>
+                  <p>递归扫描 Claude 配置目录下的 .md，只读预览</p>
+                </div>
+                <div class="library-head-actions">
+                  <input
+                    id="library-claude-search"
+                    class="session-search library-search"
+                    type="search"
+                    placeholder="搜索文档…"
+                    spellcheck="false"
+                  />
+                  <button id="library-claude-scan" class="primary-button small-button" type="button">
+                    扫描
+                  </button>
+                </div>
+              </header>
+              <div id="library-claude-note" class="library-claude-note" hidden></div>
+              <div class="library-body">
+                <div class="library-list-column">
+                  <div id="library-claude-list" class="library-list"></div>
+                  <div id="library-claude-empty" class="empty-hint" hidden>
+                    点击「扫描」查找 Claude 配置目录下的 Markdown 文档。
+                  </div>
+                </div>
+                <aside id="library-claude-preview" class="library-preview"></aside>
+              </div>
+            </div>
+          </div>
+          <div class="settings-footer">
+            <span id="library-status" class="library-status" aria-live="polite"></span>
+            <button id="library-close" class="primary-button" type="button">关闭</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <div id="session-menu" class="session-menu" hidden></div>
+    <div id="session-time-tip" class="session-time-tip" role="tooltip" hidden></div>
 
     <script src="bundle.js" defer></script>
   </body>

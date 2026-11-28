@@ -3,7 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { formatDuration, formatStallLabel } = require('../renderer/format');
+const {
+  formatDuration,
+  formatStallLabel,
+  formatSessionTime,
+} = require('../renderer/format');
 
 test('不足一分钟时显示秒', () => {
   assert.equal(formatDuration(3900), '4 秒');
@@ -33,4 +37,14 @@ test('2 分钟提示可能卡住', () => {
     formatStallLabel(120000),
     '可能已卡住：120 秒没有新事件（可点停止）'
   );
+});
+
+test('会话时间格式化为本地 YYYY-MM-DD HH:mm', () => {
+  assert.equal(formatSessionTime(new Date(2026, 0, 2, 3, 4).getTime()), '2026-01-02 03:04');
+  assert.equal(
+    formatSessionTime(new Date(2026, 11, 31, 23, 59).getTime()),
+    '2026-12-31 23:59'
+  );
+  assert.equal(formatSessionTime(0), '');
+  assert.equal(formatSessionTime('bad'), '');
 });

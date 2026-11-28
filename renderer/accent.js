@@ -23,7 +23,7 @@ const ACCENTS = {
       color: '#d97757',
       soft: 'rgba(217, 119, 87, 0.14)',
       border: 'rgba(217, 119, 87, 0.35)',
-      ink: '#834a37',
+      ink: '#a34e32',
       on: '#1a120f',
     },
   },

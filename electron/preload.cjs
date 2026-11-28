@@ -22,6 +22,23 @@ contextBridge.exposeInMainWorld('desk', {
   showInFolder: (target) => ipcRenderer.invoke('shell:show-in-folder', target),
   saveText: (options) => ipcRenderer.invoke('dialog:save-text', options),
 
+  // 资料库
+  listLibrary: () => ipcRenderer.invoke('library:list'),
+  addLibraryFiles: () => ipcRenderer.invoke('library:add-files'),
+  saveLibrarySnippet: (payload) => ipcRenderer.invoke('library:save-snippet', payload),
+  removeLibraryItem: (id) => ipcRenderer.invoke('library:remove', { id }),
+  previewLibraryItem: (id) => ipcRenderer.invoke('library:preview', { id }),
+  openLibraryItem: (id) => ipcRenderer.invoke('library:open', { id }),
+  revealLibraryItem: (id) => ipcRenderer.invoke('library:reveal', { id }),
+
+  // Claude 文档（只读扫描 ~/.claude）
+  listClaudeDocs: () => ipcRenderer.invoke('claude-docs:list'),
+  previewClaudeDoc: (relativePath) =>
+    ipcRenderer.invoke('claude-docs:preview', { relativePath }),
+  openClaudeDoc: (relativePath) => ipcRenderer.invoke('claude-docs:open', { relativePath }),
+  revealClaudeDoc: (relativePath) =>
+    ipcRenderer.invoke('claude-docs:reveal', { relativePath }),
+
   // 快速窗口
   quickSubmit: (text) => ipcRenderer.invoke('quick:submit', { text }),
   hideQuick: () => ipcRenderer.invoke('quick:hide'),

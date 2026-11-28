@@ -12,6 +12,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   safeStorage,
   screen,
@@ -19,8 +20,15 @@ const {
 } = require('electron');
 
 const { Store } = require('./store');
+const {
+  LibraryStore,
+  classifyLibraryPreview,
+  PREVIEW_IMAGE_BYTES,
+  PREVIEW_TEXT_BYTES,
+} = require('./library-store');
+const { claudeRoot, resolveInsideRoot, scanClaudeDocs } = require('./claude-docs');
 const { SessionManager } = require('./session');
-const { normalizeTheme, THEME_BACKGROUNDS } = require('../renderer/theme.js');
+const { THEME_BACKGROUNDS } = require('../renderer/theme.js');
 const { resolveAccent } = require('../renderer/accent.js');
 const { ProviderStore, buildProviderEnv } = require('./provider-store');
 const {
@@ -104,6 +112,7 @@ let tray = null;
 let store = null;
 let providerStore = null;
 let pricingStore = null;
+let libraryStore = null;
 let usageFile = '';
 // 多个对话可以同时运行：key 由渲染进程生成，每个 key 对应一个独立的会话进程
 const sessions = new Map();
@@ -117,9 +126,16 @@ const QUICK_SHORTCUT =
 const IDLE_CLOSE_MS = Number(process.env.CLAUDE_DESK_IDLE_MS) || 30 * 60 * 1000;
 const IDLE_CHECK_MS = Math.min(60_000, IDLE_CLOSE_MS);
 
+function windowTheme() {
+  if (store.get().theme === 'pure') return 'pure';
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
 function createWindow() {
   const settings = store.get();
   const bounds = settings.windowBounds || {};
+  const isMac = process.platform === 'darwin';
+  const theme = windowTheme();
 
   mainWindow = new BrowserWindow({
     width: bounds.width || 1320,
@@ -129,7 +145,16 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     show: !IS_SMOKE,
-    backgroundColor: THEME_BACKGROUNDS[normalizeTheme(settings.theme)],
+    backgroundColor: isMac ? '#00000000' : THEME_BACKGROUNDS[theme],
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 18, y: 18 },
+          vibrancy: 'sidebar',
+          visualEffectState: 'active',
+          transparent: true,
+        }
+      : {}),
     title: 'ClaudeDesk',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: false,
@@ -285,8 +310,8 @@ function showMainWindow() {
 }
 
 function createQuickWindow() {
-  const theme = normalizeTheme(store.get().theme);
-  const accent = resolveAccent(store.get().accent, theme);
+  const theme = windowTheme();
+  const accent = resolveAccent('claude', theme);
   quickWindow = new BrowserWindow({
     width: 680,
     height: 154,
@@ -331,8 +356,8 @@ function showQuickWindow() {
   );
   quickWindow.show();
   quickWindow.focus();
-  const theme = normalizeTheme(store.get().theme);
-  const accent = resolveAccent(store.get().accent, theme);
+  const theme = windowTheme();
+  const accent = resolveAccent('claude', theme);
   quickWindow.webContents.send('quick:theme', {
     theme,
     color: accent.color,
@@ -1289,6 +1314,50 @@ function trimHistoryMessage(item) {
   return { ...item, message: { ...item.message, content: blocks } };
 }
 
+/** 读取资料库文件预览：图片转 data URL，文本截断，其他交给系统程序。 */
+async function readLibraryPreview(item) {
+  let stat = null;
+  try {
+    stat = await fs.promises.stat(item.path);
+  } catch {
+    return { kind: 'missing' };
+  }
+  if (!stat.isFile()) return { kind: 'missing' };
+
+  const info = classifyLibraryPreview(item.name || item.path);
+  if (info.kind === 'image') {
+    if (stat.size > PREVIEW_IMAGE_BYTES) {
+      return { kind: 'unsupported', size: stat.size, reason: '图片超过 5MB，无法预览' };
+    }
+    const data = await fs.promises.readFile(item.path);
+    return {
+      kind: 'image',
+      size: stat.size,
+      mediaType: info.mediaType,
+      dataUrl: `data:${info.mediaType};base64,${data.toString('base64')}`,
+    };
+  }
+
+  if (info.kind === 'text') {
+    const length = Math.min(stat.size, PREVIEW_TEXT_BYTES);
+    const handle = await fs.promises.open(item.path, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, 0);
+      return {
+        kind: 'text',
+        size: stat.size,
+        truncated: stat.size > PREVIEW_TEXT_BYTES,
+        text: buffer.subarray(0, bytesRead).toString('utf8'),
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  return { kind: 'unsupported', size: stat.size, reason: '暂不支持预览此格式' };
+}
+
 function registerIpc() {
   const lastEnvActionAt = new Map();
 
@@ -1387,7 +1456,19 @@ function registerIpc() {
 
   ipcMain.handle(
     'app:save-settings',
-    safe(async (patch) => ({ ok: true, settings: store.merge(patch) }))
+    safe(async (patch) => {
+      const settings = store.merge(patch);
+      if (patch?.theme !== undefined) {
+        const theme = windowTheme();
+        if (process.platform !== 'darwin' && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setBackgroundColor(THEME_BACKGROUNDS[theme]);
+        }
+        if (quickWindow && !quickWindow.isDestroyed()) {
+          quickWindow.setBackgroundColor(THEME_BACKGROUNDS[theme]);
+        }
+      }
+      return { ok: true, settings };
+    })
   );
 
   ipcMain.handle(
@@ -1551,6 +1632,120 @@ function registerIpc() {
     'shell:show-in-folder',
     safe(async (target) => {
       if (target) shell.showItemInFolder(target);
+      return { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'library:list',
+    safe(async () => {
+      return { ok: true, items: await libraryStore.list() };
+    })
+  );
+
+  ipcMain.handle(
+    'library:add-files',
+    safe(async () => {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '添加文件到资料库',
+        properties: ['openFile', 'multiSelections'],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: true, canceled: true, added: 0, skipped: 0, items: await libraryStore.list() };
+      }
+      const added = await libraryStore.addFiles(result.filePaths);
+      return { ok: true, canceled: false, ...added };
+    })
+  );
+
+  ipcMain.handle(
+    'library:save-snippet',
+    safe(async ({ id, title, content } = {}) => {
+      const saved = await libraryStore.saveSnippet({ id, title, content });
+      return { ok: true, ...saved };
+    })
+  );
+
+  ipcMain.handle(
+    'library:remove',
+    safe(async ({ id } = {}) => {
+      const removed = await libraryStore.remove(String(id || ''));
+      return { ok: true, ...removed };
+    })
+  );
+
+  ipcMain.handle(
+    'library:preview',
+    safe(async ({ id } = {}) => {
+      const item = libraryStore.get(String(id || ''));
+      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
+      return { ok: true, preview: await readLibraryPreview(item) };
+    })
+  );
+
+  ipcMain.handle(
+    'library:open',
+    safe(async ({ id } = {}) => {
+      const item = libraryStore.get(String(id || ''));
+      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
+      try {
+        await fs.promises.access(item.path, fs.constants.R_OK);
+      } catch {
+        return { ok: false, error: '原文件已丢失' };
+      }
+      const error = await shell.openPath(item.path);
+      return error ? { ok: false, error } : { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'library:reveal',
+    safe(async ({ id } = {}) => {
+      const item = libraryStore.get(String(id || ''));
+      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
+      if (!fs.existsSync(item.path)) return { ok: false, error: '原文件已丢失' };
+      shell.showItemInFolder(item.path);
+      return { ok: true };
+    })
+  );
+
+  const claudeDocsRoot = () => claudeRoot(app.getPath('home'), process.env);
+
+  ipcMain.handle(
+    'claude-docs:list',
+    safe(async () => {
+      return { ok: true, ...(await scanClaudeDocs(claudeDocsRoot())) };
+    })
+  );
+
+  ipcMain.handle(
+    'claude-docs:preview',
+    safe(async (payload = {}) => {
+      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
+      return {
+        ok: true,
+        preview: await readLibraryPreview({
+          path: item.path,
+          name: path.basename(item.relativePath),
+        }),
+      };
+    })
+  );
+
+  ipcMain.handle(
+    'claude-docs:open',
+    safe(async (payload = {}) => {
+      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
+      const error = await shell.openPath(item.path);
+      return error ? { ok: false, error } : { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'claude-docs:reveal',
+    safe(async (payload = {}) => {
+      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
+      shell.showItemInFolder(item.path);
       return { ok: true };
     })
   );
@@ -2212,6 +2407,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.yymy.claudedesk');
     store = new Store(app.getPath('userData'));
+    libraryStore = new LibraryStore(app.getPath('userData'));
     providerStore = new ProviderStore({
       dir: app.getPath('userData'),
       encrypt: (value) => {
