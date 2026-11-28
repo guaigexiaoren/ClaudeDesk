@@ -2,7 +2,15 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import 'highlight.js/styles/github-dark.css';
 import { buildSessionGroups } from './session-groups.js';
-import { formatDuration, formatStallLabel } from './format.js';
+import { formatDuration, formatStallLabel, formatSessionTime } from './format.js';
+import {
+  filterClaudeDocs,
+  filterLibraryItems,
+  groupClaudeDocs,
+  isLibraryImage,
+  libraryBadge,
+  snippetSummary,
+} from './library.js';
 import { createDraftStore } from './composer-drafts.js';
 import {
   ticketTitle,
@@ -235,6 +243,38 @@ const state = {
   cwdByKey: new Map(),
   ticketQueueByKey: new Map(),
   ticketSubmitting: null,
+  planFeedback: null,
+  library: {
+    items: [],
+    tab: 'files',
+    selectedFileId: '',
+    selectedSnippetId: '',
+    checked: new Set(),
+    loadSeq: 0,
+    previewSeq: 0,
+    previewId: '',
+    preview: null,
+    previewLoading: false,
+    snippetEditor: null,
+    status: '',
+    claudeDocs: [],
+    claudeScanSeq: 0,
+    claudeScanning: false,
+    claudeScanned: false,
+    claudeScannedAt: 0,
+    claudeRootLabel: '~/.claude',
+    claudeRootExists: true,
+    claudeTruncated: false,
+    claudeSkipped: 0,
+    claudeErrors: 0,
+    claudeError: '',
+    claudeSelected: '',
+    claudePreviewSeq: 0,
+    claudePreviewKey: '',
+    claudePreview: null,
+    claudePreviewLoading: false,
+    claudePreviewCache: new Map(),
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -256,11 +296,41 @@ const els = {
   sessionTurnTime: $('session-turn-time'),
   sessionList: $('session-list'),
   sessionMenu: $('session-menu'),
+  sessionTimeTip: $('session-time-tip'),
+  approvalDock: $('approval-dock'),
+  feedbackBar: $('feedback-bar'),
+  feedbackCancel: $('feedback-cancel'),
   addDirectory: $('add-directory'),
   trashToggle: $('trash-toggle'),
   trashArrow: $('trash-arrow'),
   trashList: $('trash-list'),
   trashCount: $('trash-count'),
+  openLibrary: $('open-library'),
+  libraryModal: $('library-modal'),
+  libraryFileCount: $('library-file-count'),
+  librarySnippetCount: $('library-snippet-count'),
+  libraryFileSearch: $('library-file-search'),
+  libraryAddFiles: $('library-add-files'),
+  libraryFileList: $('library-file-list'),
+  libraryFileEmpty: $('library-file-empty'),
+  libraryFileBulk: $('library-file-bulk'),
+  libraryFileBulkCount: $('library-file-bulk-count'),
+  libraryFileBulkAdd: $('library-file-bulk-add'),
+  libraryFilePreview: $('library-file-preview'),
+  librarySnippetSearch: $('library-snippet-search'),
+  libraryNewSnippet: $('library-new-snippet'),
+  librarySnippetList: $('library-snippet-list'),
+  librarySnippetEmpty: $('library-snippet-empty'),
+  librarySnippetPreview: $('library-snippet-preview'),
+  libraryStatus: $('library-status'),
+  libraryClose: $('library-close'),
+  libraryClaudeCount: $('library-claude-count'),
+  libraryClaudeSearch: $('library-claude-search'),
+  libraryClaudeScan: $('library-claude-scan'),
+  libraryClaudeNote: $('library-claude-note'),
+  libraryClaudeList: $('library-claude-list'),
+  libraryClaudeEmpty: $('library-claude-empty'),
+  libraryClaudePreview: $('library-claude-preview'),
   permissionButton: $('permission-button'),
   permissionMenu: $('permission-menu'),
   permissionLabel: $('permission-label'),
@@ -429,6 +499,48 @@ function relativeTime(ts) {
   if (diff < day) return `${Math.floor(diff / hour)} 小时前`;
   if (diff < 7 * day) return `${Math.floor(diff / day)} 天前`;
   return new Date(ts).toLocaleDateString('zh-CN');
+}
+
+let sessionTipShowTimer = null;
+let sessionTipHideTimer = null;
+
+function hideSessionTimeTip() {
+  clearTimeout(sessionTipShowTimer);
+  clearTimeout(sessionTipHideTimer);
+  sessionTipShowTimer = null;
+  sessionTipHideTimer = null;
+  if (els.sessionTimeTip) els.sessionTimeTip.hidden = true;
+}
+
+function showSessionTimeTip(item) {
+  if (!item || !els.sessionTimeTip) return;
+  const text = formatSessionTime(item.dataset.lastModified);
+  if (!text) {
+    hideSessionTimeTip();
+    return;
+  }
+  const tip = els.sessionTimeTip;
+  tip.textContent = text;
+  tip.hidden = false;
+  const rect = item.getBoundingClientRect();
+  const width = tip.offsetWidth;
+  const height = tip.offsetHeight;
+  let left = rect.right + 8;
+  if (left + width > window.innerWidth - 8) left = rect.left - width - 8;
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  const top = Math.max(
+    8,
+    Math.min(rect.top + rect.height / 2 - height / 2, window.innerHeight - height - 8)
+  );
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function scheduleSessionTimeTip(item) {
+  if (!item) return;
+  clearTimeout(sessionTipShowTimer);
+  clearTimeout(sessionTipHideTimer);
+  sessionTipShowTimer = setTimeout(() => showSessionTimeTip(item), 220);
 }
 
 function toolSummary(name, input) {
@@ -623,6 +735,7 @@ function readFileAsDataUrl(file) {
 }
 
 async function addAttachmentFiles(files) {
+  if (state.planFeedback) return;
   const target = state.attachments;
   for (const file of files || []) {
     if (state.attachments !== target) return;
@@ -668,6 +781,7 @@ async function addAttachmentFiles(files) {
 }
 
 async function pickAttachments() {
+  if (state.planFeedback) return;
   const result = await window.desk.pickAttachments();
   if (result?.ok && Array.isArray(result.paths) && result.paths.length > 0) {
     await addAttachmentPaths(result.paths);
@@ -2027,11 +2141,27 @@ function setRunning(running) {
   els.statusDot.className = `dot ${running ? 'running' : state.errorShown ? 'error' : 'idle'}`;
   els.stop.hidden = !running;
   els.send.disabled = false;
-  els.send.textContent = running ? '插入' : '发送';
-  els.input.placeholder = running
-    ? 'Claude 正在工作，输入内容会插入当前任务…'
-    : '给 Claude 发消息…';
+  renderComposerMode();
   updateTurnTimeDisplay();
+}
+
+function renderComposerMode() {
+  const feedback = Boolean(state.planFeedback);
+  const running = !feedback && state.running;
+  els.input.placeholder = feedback
+    ? '写下拒绝原因，Enter 提交，Esc 取消'
+    : running
+      ? 'Claude 正在工作，输入内容会插入当前任务…'
+      : '给 Claude 发消息…';
+  const label = feedback ? '提交反馈' : running ? '插入' : '发送';
+  els.send.title = label;
+  els.send.setAttribute('aria-label', label);
+  els.attach.disabled = feedback;
+  els.feedbackBar.hidden = !feedback;
+  const sendIcon = els.send.querySelector('.icon-send');
+  const insertIcon = els.send.querySelector('.icon-insert');
+  if (sendIcon) sendIcon.hidden = running;
+  if (insertIcon) insertIcon.hidden = !running;
 }
 
 function showError(text) {
@@ -2165,6 +2295,7 @@ function applySidebarCollapsed() {
 }
 
 function toggleSidebar() {
+  hideSessionTimeTip();
   state.sidebarCollapsed = !state.sidebarCollapsed;
   applySidebarCollapsed();
   window.desk.saveSettings({ sidebarCollapsed: state.sidebarCollapsed });
@@ -2305,6 +2436,8 @@ function switchSettingsTab(tab) {
 }
 
 function resetConversation() {
+  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: false });
+  hideSessionTimeTip();
   saveDraft(state.activeKey);
   state.switchToken += 1;
   state.interruptRequested = false;
@@ -2331,6 +2464,7 @@ function resetConversation() {
   state.toolGroup = null;
   state.thinkingGroup = null;
   clearPlanDock();
+  clearApprovalDock();
   state.planCards.clear();
   state.sessionId = null;
   state.sessionActive = false;
@@ -2431,6 +2565,7 @@ async function refreshSessions(force = false) {
 }
 
 function renderSessionGroups() {
+  hideSessionTimeTip();
   closeSessionMenu();
   const groups = buildSessionGroups(state.sessions, state.settings.trash || [], state.cwd, {
     pinned: state.settings.pinned || [],
@@ -2575,9 +2710,8 @@ function renderSessionItem(session) {
 
   const title = document.createElement('span');
   title.className = 'title';
-  const titleText = session.title || '未命名会话';
-  title.textContent = titleText;
-  title.title = titleText;
+  title.textContent = session.title || '未命名会话';
+  item.dataset.lastModified = String(session.lastModified || '');
 
   const activity = sessionKey ? state.activityByKey.get(sessionKey) : null;
   const meta = document.createElement('span');
@@ -2632,6 +2766,7 @@ function closeSessionMenu() {
 }
 
 function openSessionMenu(session, x, y) {
+  hideSessionTimeTip();
   closeSessionMenu();
   const pinned = (state.settings.pinned || []).includes(session.sessionId);
   const items = [
@@ -3530,6 +3665,1187 @@ function closeUsageModal() {
   els.usageModal.hidden = true;
 }
 
+/* ---------------- 资料库 ---------------- */
+
+const libraryTabs = Array.from(document.querySelectorAll('[data-library-tab]'));
+const libraryPanels = Array.from(document.querySelectorAll('[data-library-panel]'));
+let claudeSearchTimer = null;
+
+function setLibraryStatus(text, isError = false) {
+  const value = String(text || '');
+  state.library.status = value;
+  if (!els.libraryStatus) return;
+  els.libraryStatus.textContent = value;
+  els.libraryStatus.classList.toggle('error', Boolean(isError));
+}
+
+function librarySnippetValues() {
+  const titleEl = els.librarySnippetPreview.querySelector('.library-snippet-title-input');
+  const contentEl = els.librarySnippetPreview.querySelector('.library-snippet-content-input');
+  return {
+    title: titleEl ? titleEl.value : '',
+    content: contentEl ? contentEl.value : '',
+  };
+}
+
+function librarySnippetDirty() {
+  const editor = state.library.snippetEditor;
+  if (!editor) return false;
+  const values = librarySnippetValues();
+  return values.title !== editor.baselineTitle || values.content !== editor.baselineContent;
+}
+
+function confirmDiscardSnippet() {
+  if (!librarySnippetDirty()) return true;
+  return window.confirm('片段尚未保存，确定放弃？');
+}
+
+function setLibraryItems(items) {
+  state.library.items = Array.isArray(items) ? items.slice() : [];
+  const ids = new Set(state.library.items.map((item) => item.id));
+  state.library.checked = new Set([...state.library.checked].filter((id) => ids.has(id)));
+  if (state.library.selectedFileId && !ids.has(state.library.selectedFileId)) {
+    state.library.selectedFileId = '';
+  }
+  if (state.library.selectedSnippetId && !ids.has(state.library.selectedSnippetId)) {
+    state.library.selectedSnippetId = '';
+  }
+  if (state.library.previewId && !ids.has(state.library.previewId)) {
+    state.library.previewId = '';
+    state.library.preview = null;
+    state.library.previewLoading = false;
+  }
+  const editor = state.library.snippetEditor;
+  if (editor?.id && !ids.has(editor.id)) {
+    state.library.snippetEditor = null;
+  }
+}
+
+function renderLibraryCounts() {
+  const files = state.library.items.filter((item) => item.kind === 'file').length;
+  const snippets = state.library.items.filter((item) => item.kind === 'snippet').length;
+  if (els.libraryFileCount) els.libraryFileCount.textContent = String(files);
+  if (els.librarySnippetCount) els.librarySnippetCount.textContent = String(snippets);
+  if (els.libraryClaudeCount) {
+    els.libraryClaudeCount.textContent = state.library.claudeScanning
+      ? '…'
+      : state.library.claudeScanned
+        ? String(state.library.claudeDocs.length)
+        : '—';
+  }
+}
+
+function renderLibraryTabs() {
+  for (const tab of libraryTabs) {
+    tab.classList.toggle('active', tab.dataset.libraryTab === state.library.tab);
+  }
+  for (const panel of libraryPanels) {
+    panel.hidden = panel.dataset.libraryPanel !== state.library.tab;
+  }
+}
+
+function renderLibrary() {
+  renderLibraryCounts();
+  renderLibraryTabs();
+  if (state.library.tab === 'claude') {
+    updateClaudeScanButton();
+    renderClaudeDocs();
+    renderClaudeDocPreview();
+    renderClaudeNote();
+    return;
+  }
+  renderLibraryFiles();
+  renderLibrarySnippets();
+  if (state.library.tab === 'snippets') renderLibrarySnippetPreview();
+  else renderLibraryFilePreview();
+}
+
+function renderLibraryBulk() {
+  const count = state.library.checked.size;
+  els.libraryFileBulk.hidden = count === 0;
+  els.libraryFileBulkCount.textContent = `已选 ${count} 项`;
+}
+
+function renderLibraryFiles() {
+  if (!els.libraryFileList) return;
+  const files = state.library.items.filter((item) => item.kind === 'file');
+  const visible = filterLibraryItems(files, els.libraryFileSearch.value);
+
+  els.libraryFileList.innerHTML = '';
+  for (const item of visible) {
+    const row = document.createElement('div');
+    row.className = 'library-row';
+    row.dataset.id = item.id;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    if (item.id === state.library.selectedFileId) row.classList.add('selected');
+    if (item.exists === false) row.classList.add('is-missing');
+    row.title = item.path || item.name || '';
+
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'library-check';
+    check.checked = state.library.checked.has(item.id);
+    check.disabled = item.exists === false;
+    check.title = item.exists === false ? '原文件已丢失' : '选择加入对话';
+    check.addEventListener('click', (event) => event.stopPropagation());
+    check.addEventListener('change', () => {
+      if (check.checked) state.library.checked.add(item.id);
+      else state.library.checked.delete(item.id);
+      renderLibraryBulk();
+    });
+
+    const badge = document.createElement('span');
+    badge.className = 'library-badge';
+    badge.textContent = libraryBadge(item.name);
+
+    const main = document.createElement('div');
+    main.className = 'library-row-main';
+    const title = document.createElement('div');
+    title.className = 'library-row-title';
+    const name = document.createElement('span');
+    name.className = 'library-row-name';
+    name.textContent = item.name || item.path || '未命名文件';
+    title.appendChild(name);
+    if (item.exists === false) {
+      const missing = document.createElement('span');
+      missing.className = 'library-missing';
+      missing.textContent = '已丢失';
+      title.appendChild(missing);
+    }
+
+    const pathLine = document.createElement('div');
+    pathLine.className = 'library-row-path';
+    pathLine.textContent = item.path || '';
+
+    const meta = document.createElement('div');
+    meta.className = 'library-row-meta';
+    const size = document.createElement('span');
+    size.textContent = formatFileSize(item.size);
+    const added = document.createElement('span');
+    added.textContent = formatSessionTime(item.addedAt);
+    meta.append(size, added);
+
+    main.append(title, pathLine, meta);
+    row.append(check, badge, main);
+    row.addEventListener('click', () => selectLibraryFile(item.id));
+    row.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      selectLibraryFile(item.id);
+    });
+    els.libraryFileList.appendChild(row);
+  }
+
+  els.libraryFileEmpty.hidden = visible.length > 0;
+  els.libraryFileEmpty.textContent =
+    files.length > 0 ? '没有匹配的文件。' : '资料库还是空的，点击「添加文件」导入本地文件。';
+  renderLibraryBulk();
+}
+
+function selectLibraryFile(id) {
+  const item = state.library.items.find((entry) => entry.kind === 'file' && entry.id === id);
+  if (!item) return;
+  state.library.selectedFileId = id;
+  renderLibraryFiles();
+  loadLibraryFilePreview(id);
+}
+
+async function loadLibraryFilePreview(id) {
+  if (!id) {
+    state.library.previewSeq += 1;
+    state.library.previewId = '';
+    state.library.preview = null;
+    state.library.previewLoading = false;
+    renderLibraryFilePreview();
+    return;
+  }
+  const item = state.library.items.find((entry) => entry.kind === 'file' && entry.id === id);
+  if (!item) {
+    state.library.previewSeq += 1;
+    state.library.previewId = '';
+    state.library.preview = null;
+    state.library.previewLoading = false;
+    renderLibraryFilePreview();
+    return;
+  }
+  if (state.library.previewId === id && state.library.preview) {
+    renderLibraryFilePreview();
+    return;
+  }
+
+  const seq = ++state.library.previewSeq;
+  state.library.previewId = id;
+  state.library.preview = null;
+  state.library.previewLoading = true;
+  renderLibraryFilePreview();
+
+  try {
+    const result = await window.desk.previewLibraryItem(id);
+    if (
+      seq !== state.library.previewSeq ||
+      state.library.previewId !== id ||
+      els.libraryModal.hidden
+    ) {
+      return;
+    }
+    state.library.previewLoading = false;
+    state.library.preview = result?.ok
+      ? result.preview
+      : { kind: 'error', error: result?.error || '读取预览失败' };
+  } catch (error) {
+    if (seq !== state.library.previewSeq || state.library.previewId !== id) return;
+    state.library.previewLoading = false;
+    state.library.preview = { kind: 'error', error: error?.message || '读取预览失败' };
+  }
+  renderLibraryFilePreview();
+}
+
+function libraryActionButton(label, className, onClick, disabled = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  button.disabled = Boolean(disabled);
+  if (onClick) button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderLibraryPreviewBody(
+  container,
+  preview,
+  {
+    item = null,
+    loading = false,
+    emptyText = '选择左侧文件查看预览',
+    missingTitle = '原文件已丢失',
+    missingText = '文件可能已被移动、改名或删除。资料库只记录原路径。',
+  } = {}
+) {
+  if (loading) {
+    const note = document.createElement('div');
+    note.className = 'library-preview-note';
+    note.textContent = '正在读取预览…';
+    container.appendChild(note);
+    return;
+  }
+
+  if (!preview) {
+    const note = document.createElement('div');
+    note.className = 'library-preview-note';
+    note.textContent = emptyText;
+    container.appendChild(note);
+    return;
+  }
+
+  if (preview.kind === 'image' && preview.dataUrl) {
+    const image = document.createElement('img');
+    image.className = 'library-preview-image';
+    image.src = preview.dataUrl;
+    image.alt = item?.name || '图片预览';
+    container.appendChild(image);
+    return;
+  }
+
+  if (preview.kind === 'text') {
+    const pre = document.createElement('pre');
+    pre.className = 'library-preview-text';
+    pre.textContent = preview.text || '（空文件）';
+    container.appendChild(pre);
+    if (preview.truncated) {
+      const note = document.createElement('div');
+      note.className = 'library-preview-note';
+      note.textContent = '文件较大，仅显示前 200 KB。';
+      container.appendChild(note);
+    }
+    return;
+  }
+
+  if (preview.kind === 'missing') {
+    const missing = document.createElement('div');
+    missing.className = 'library-preview-missing';
+    const strong = document.createElement('strong');
+    strong.textContent = missingTitle;
+    const text = document.createElement('div');
+    text.textContent = missingText;
+    missing.append(strong, text);
+    container.appendChild(missing);
+    return;
+  }
+
+  if (preview.kind === 'unsupported') {
+    const badge = document.createElement('div');
+    badge.className = 'library-preview-badge';
+    badge.textContent = libraryBadge(item?.name || '');
+    const note = document.createElement('div');
+    note.className = 'library-preview-note';
+    note.textContent = preview.reason || '暂不支持预览此格式';
+    container.append(badge, note);
+    return;
+  }
+
+  const error = document.createElement('div');
+  error.className = 'library-preview-missing';
+  error.textContent = preview.error || '读取预览失败';
+  container.appendChild(error);
+}
+
+function renderLibraryFilePreview() {
+  if (!els.libraryFilePreview) return;
+  els.libraryFilePreview.innerHTML = '';
+  const item = state.library.items.find(
+    (entry) => entry.kind === 'file' && entry.id === state.library.selectedFileId
+  );
+  if (!item) {
+    const empty = document.createElement('div');
+    empty.className = 'library-preview-empty';
+    empty.textContent = '选择左侧文件查看预览';
+    els.libraryFilePreview.appendChild(empty);
+    return;
+  }
+
+  const head = document.createElement('div');
+  head.className = 'library-preview-head';
+  const title = document.createElement('h4');
+  title.textContent = item.name || item.path || '未命名文件';
+  const pathLine = document.createElement('div');
+  pathLine.className = 'library-preview-path';
+  pathLine.textContent = item.path || '';
+  head.append(title, pathLine);
+
+  const meta = document.createElement('div');
+  meta.className = 'library-preview-meta';
+  const addedAt = formatSessionTime(item.addedAt);
+  const parts = [formatFileSize(item.size), addedAt && `加入于 ${addedAt}`];
+  if (item.exists === false) parts.push('原文件已丢失');
+  meta.textContent = parts.filter(Boolean).join(' · ');
+
+  const actions = document.createElement('div');
+  actions.className = 'library-preview-actions';
+  actions.append(
+    libraryActionButton(
+      '加入对话',
+      'primary-button small-button',
+      () => addLibraryItemsToChat([item.id]),
+      item.exists === false
+    ),
+    libraryActionButton(
+      '在文件夹中显示',
+      'ghost-button small-button',
+      async () => {
+        const result = await window.desk.revealLibraryItem(item.id);
+        if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件夹', true);
+      },
+      item.exists === false
+    ),
+    libraryActionButton(
+      '用默认程序打开',
+      'ghost-button small-button',
+      async () => {
+        const result = await window.desk.openLibraryItem(item.id);
+        if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件', true);
+      },
+      item.exists === false
+    ),
+    libraryActionButton('移出资料库', 'ghost-button small-button danger', () =>
+      removeLibraryItem(item.id)
+    )
+  );
+
+  els.libraryFilePreview.append(head, meta, actions);
+  renderLibraryPreviewBody(els.libraryFilePreview, state.library.preview, {
+    item,
+    loading: state.library.previewLoading,
+    emptyText: '选择左侧文件查看预览',
+  });
+}
+
+async function addLibraryFiles() {
+  try {
+    const result = await window.desk.addLibraryFiles();
+    if (!result?.ok) {
+      setLibraryStatus(result?.error || '添加文件失败', true);
+      return;
+    }
+    if (result.canceled) return;
+    setLibraryItems(result.items);
+    const added = Number(result.added) || 0;
+    const skipped = Number(result.skipped) || 0;
+    if (added > 0) {
+      setLibraryStatus(
+        `已添加 ${added} 个文件${skipped ? `，跳过 ${skipped} 个重复或无效项` : ''}`
+      );
+      const first = state.library.items.find((item) => item.kind === 'file');
+      if (first) state.library.selectedFileId = first.id;
+    } else {
+      setLibraryStatus(
+        skipped > 0 ? `没有新增文件，跳过 ${skipped} 个重复或无效项` : '没有选中文件',
+        skipped > 0
+      );
+    }
+    renderLibrary();
+    if (state.library.selectedFileId) loadLibraryFilePreview(state.library.selectedFileId);
+  } catch (error) {
+    setLibraryStatus(error?.message || '添加文件失败', true);
+  }
+}
+
+async function addFileItemsToChat(items, { clearChecked = false } = {}) {
+  if (state.planFeedback) {
+    setLibraryStatus('请先完成计划反馈', true);
+    return;
+  }
+  const usable = (Array.isArray(items) ? items : []).filter(Boolean);
+  if (usable.length === 0) {
+    setLibraryStatus('没有可添加的文件', true);
+    return;
+  }
+  const missing = usable.filter((item) => item.exists === false);
+  if (missing.length > 0) {
+    setLibraryStatus(`有 ${missing.length} 个文件已丢失，请重新选择`, true);
+    return;
+  }
+  const remaining = MAX_ATTACHMENTS - state.attachments.length;
+  if (remaining <= 0) {
+    setLibraryStatus(`一次最多添加 ${MAX_ATTACHMENTS} 个附件`, true);
+    return;
+  }
+  if (usable.length > remaining) {
+    setLibraryStatus(`最多还能添加 ${remaining} 个附件`, true);
+    return;
+  }
+  const tooLarge = usable.find(
+    (item) => isLibraryImage(item.name) && Number(item.size) > MAX_IMAGE_BYTES
+  );
+  if (tooLarge) {
+    setLibraryStatus(`图片不能超过 5MB：${tooLarge.name}`, true);
+    return;
+  }
+
+  const before = state.attachments.length;
+  try {
+    await addAttachmentPaths(usable.map((item) => item.path));
+  } catch (error) {
+    setLibraryStatus(error?.message || '添加附件失败', true);
+    return;
+  }
+  if (state.attachments.length <= before) {
+    setLibraryStatus('添加附件失败，请重试', true);
+    return;
+  }
+  closeLibraryModal({ force: true });
+  if (clearChecked) state.library.checked.clear();
+  els.input.focus();
+}
+
+function addLibraryItemsToChat(ids) {
+  const items = (Array.isArray(ids) ? ids : [])
+    .map((id) => state.library.items.find((item) => item.kind === 'file' && item.id === id))
+    .filter(Boolean);
+  return addFileItemsToChat(items, { clearChecked: true });
+}
+
+function addClaudeDocsToChat(relativePaths) {
+  const items = (Array.isArray(relativePaths) ? relativePaths : [])
+    .map((relativePath) =>
+      state.library.claudeDocs.find((item) => item.relativePath === relativePath)
+    )
+    .filter(Boolean);
+  return addFileItemsToChat(items);
+}
+
+async function removeLibraryItem(id) {
+  const item = state.library.items.find((entry) => entry.id === id);
+  if (!item) return;
+  const message =
+    item.kind === 'snippet'
+      ? '删除这个片段？'
+      : '从资料库移出这个文件？原文件不会被删除。';
+  if (!window.confirm(message)) return;
+
+  try {
+    const result = await window.desk.removeLibraryItem(id);
+    if (!result?.ok) {
+      setLibraryStatus(result?.error || '移出失败', true);
+      return;
+    }
+    setLibraryItems(result.items);
+    setLibraryStatus(item.kind === 'snippet' ? '片段已删除' : '已移出资料库');
+    renderLibrary();
+  } catch (error) {
+    setLibraryStatus(error?.message || '移出失败', true);
+  }
+}
+
+function renderLibrarySnippets() {
+  if (!els.librarySnippetList) return;
+  const snippets = state.library.items.filter((item) => item.kind === 'snippet');
+  const visible = filterLibraryItems(snippets, els.librarySnippetSearch.value);
+
+  els.librarySnippetList.innerHTML = '';
+  for (const item of visible) {
+    const row = document.createElement('div');
+    row.className = 'library-snippet-row';
+    row.dataset.id = item.id;
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    if (item.id === state.library.selectedSnippetId) row.classList.add('selected');
+
+    const title = document.createElement('div');
+    title.className = 'library-snippet-row-title';
+    title.textContent = item.title || '未命名片段';
+    const summary = document.createElement('div');
+    summary.className = 'library-snippet-row-summary';
+    summary.textContent = snippetSummary(item.content);
+    const time = document.createElement('div');
+    time.className = 'library-snippet-row-time';
+    time.textContent = formatSessionTime(item.updatedAt);
+
+    row.append(title, summary, time);
+    row.addEventListener('click', () => selectLibrarySnippet(item.id));
+    row.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      selectLibrarySnippet(item.id);
+    });
+    els.librarySnippetList.appendChild(row);
+  }
+
+  els.librarySnippetEmpty.hidden = visible.length > 0;
+  els.librarySnippetEmpty.textContent =
+    snippets.length > 0 ? '没有匹配的片段。' : '还没有常用片段，点击「新建片段」添加。';
+}
+
+function selectLibrarySnippet(id) {
+  const item = state.library.items.find((entry) => entry.kind === 'snippet' && entry.id === id);
+  if (!item) return;
+  if (state.library.snippetEditor && !confirmDiscardSnippet()) return;
+  state.library.snippetEditor = null;
+  state.library.selectedSnippetId = id;
+  renderLibrarySnippets();
+  renderLibrarySnippetPreview();
+}
+
+function renderLibrarySnippetPreview() {
+  if (!els.librarySnippetPreview) return;
+  els.librarySnippetPreview.innerHTML = '';
+
+  if (state.library.snippetEditor) {
+    renderLibrarySnippetEditor(state.library.snippetEditor);
+    return;
+  }
+
+  const item = state.library.items.find(
+    (entry) => entry.kind === 'snippet' && entry.id === state.library.selectedSnippetId
+  );
+  if (!item) {
+    const empty = document.createElement('div');
+    empty.className = 'library-preview-empty';
+    empty.textContent = '选择左侧片段查看或插入';
+    els.librarySnippetPreview.appendChild(empty);
+    return;
+  }
+
+  const head = document.createElement('div');
+  head.className = 'library-preview-head';
+  const title = document.createElement('h4');
+  title.textContent = item.title || '未命名片段';
+  const meta = document.createElement('div');
+  meta.className = 'library-preview-meta';
+  const updatedAt = formatSessionTime(item.updatedAt);
+  meta.textContent = updatedAt ? `更新于 ${updatedAt}` : '';
+  head.append(title, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'library-preview-actions';
+  actions.append(
+    libraryActionButton('插入输入框', 'primary-button small-button', () =>
+      insertLibrarySnippet(item.content)
+    ),
+    libraryActionButton('编辑', 'ghost-button small-button', () =>
+      openLibrarySnippetEditor(item)
+    ),
+    libraryActionButton('删除', 'ghost-button small-button danger', () =>
+      removeLibraryItem(item.id)
+    )
+  );
+
+  const pre = document.createElement('pre');
+  pre.className = 'library-preview-text';
+  pre.textContent = item.content;
+  els.librarySnippetPreview.append(head, actions, pre);
+}
+
+function renderLibrarySnippetEditor(editor) {
+  const head = document.createElement('div');
+  head.className = 'library-preview-head';
+  const title = document.createElement('h4');
+  title.textContent = editor.id ? '编辑片段' : '新建片段';
+  head.appendChild(title);
+
+  const form = document.createElement('div');
+  form.className = 'library-editor';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.className = 'library-snippet-title-input';
+  titleInput.placeholder = '标题（留空自动取正文第一行）';
+  titleInput.value = editor.baselineTitle;
+  const contentInput = document.createElement('textarea');
+  contentInput.className = 'library-snippet-content-input';
+  contentInput.placeholder = '正文内容';
+  contentInput.value = editor.baselineContent;
+
+  const actions = document.createElement('div');
+  actions.className = 'library-editor-actions';
+  actions.append(
+    libraryActionButton('保存', 'primary-button small-button', () =>
+      saveLibrarySnippetFromEditor()
+    ),
+    libraryActionButton('取消', 'ghost-button small-button', () =>
+      cancelLibrarySnippetEditor()
+    )
+  );
+
+  form.append(titleInput, contentInput, actions);
+  els.librarySnippetPreview.append(head, form);
+  titleInput.focus();
+}
+
+function openLibrarySnippetEditor(item = null) {
+  if (state.library.snippetEditor && !confirmDiscardSnippet()) return;
+  state.library.snippetEditor = {
+    id: item?.id || null,
+    baselineTitle: item?.title || '',
+    baselineContent: item?.content || '',
+  };
+  state.library.selectedSnippetId = item?.id || '';
+  renderLibrarySnippets();
+  renderLibrarySnippetPreview();
+}
+
+async function saveLibrarySnippetFromEditor() {
+  const editor = state.library.snippetEditor;
+  if (!editor) return;
+  const values = librarySnippetValues();
+  if (!values.content.trim()) {
+    setLibraryStatus('片段内容不能为空', true);
+    const contentEl = els.librarySnippetPreview.querySelector('.library-snippet-content-input');
+    if (contentEl) contentEl.focus();
+    return;
+  }
+
+  try {
+    const result = await window.desk.saveLibrarySnippet({
+      id: editor.id || undefined,
+      title: values.title,
+      content: values.content,
+    });
+    if (!result?.ok) {
+      setLibraryStatus(result?.error || '保存片段失败', true);
+      return;
+    }
+    setLibraryItems(result.items);
+    state.library.snippetEditor = null;
+    state.library.selectedSnippetId = result.item?.id || '';
+    setLibraryStatus(editor.id ? '片段已保存' : '片段已创建');
+    renderLibrary();
+  } catch (error) {
+    setLibraryStatus(error?.message || '保存片段失败', true);
+  }
+}
+
+function cancelLibrarySnippetEditor() {
+  const editor = state.library.snippetEditor;
+  if (!editor) return;
+  if (!confirmDiscardSnippet()) return;
+  state.library.snippetEditor = null;
+  state.library.selectedSnippetId = editor.id || '';
+  renderLibrarySnippets();
+  renderLibrarySnippetPreview();
+}
+
+function insertLibrarySnippet(content) {
+  if (state.planFeedback) {
+    setLibraryStatus('请先完成计划反馈', true);
+    return;
+  }
+  if (!closeLibraryModal()) return;
+  const start = els.input.selectionStart ?? els.input.value.length;
+  const end = els.input.selectionEnd ?? start;
+  els.input.setRangeText(String(content || ''), start, end, 'end');
+  els.input.focus();
+  autosize();
+  els.input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/* ---------------- Claude 文档（只读扫描 ~/.claude） ---------------- */
+
+function claudeRootDisplay() {
+  const root = String(state.library.claudeRootLabel || '').replace(/\\/g, '/');
+  if (!root || /(^|\/)\.claude\/?$/i.test(root)) return '~/.claude';
+  return root.replace(/\/+$/, '');
+}
+
+function claudeDocPathLabel(relativePath) {
+  const root = claudeRootDisplay();
+  return `${root}/${relativePath}`;
+}
+
+function updateClaudeScanButton() {
+  if (!els.libraryClaudeScan) return;
+  els.libraryClaudeScan.disabled = state.library.claudeScanning;
+  els.libraryClaudeScan.textContent = state.library.claudeScanning
+    ? '扫描中…'
+    : state.library.claudeScanned
+      ? '重新扫描'
+      : '扫描';
+}
+
+function claudeScanSummary(result) {
+  if (result?.rootExists === false) return '未找到 Claude 配置目录';
+  let text = `扫描完成：${Number(result?.count) || 0} 个文档`;
+  if (result?.truncated) text += '（达到扫描上限，结果可能不完整）';
+  if (Number(result?.errors) > 0) text += `，${Number(result.errors)} 个条目无法读取`;
+  return text;
+}
+
+function renderClaudeNote() {
+  if (!els.libraryClaudeNote) return;
+  const parts = [];
+  if (state.library.claudeError) {
+    parts.push(state.library.claudeError);
+  } else if (state.library.claudeScanning) {
+    parts.push(`正在扫描 ${state.library.claudeRootLabel}…`);
+  } else if (state.library.claudeScanned) {
+    parts.push(`目录：${state.library.claudeRootLabel}`);
+    if (!state.library.claudeRootExists) parts.push('未找到 Claude 配置目录');
+    if (state.library.claudeTruncated) parts.push('已达到扫描上限，结果可能不完整');
+    if (state.library.claudeErrors > 0) {
+      parts.push(`${state.library.claudeErrors} 个条目无法读取`);
+    }
+    if (state.library.claudeSkipped > 0) {
+      parts.push(`跳过 ${state.library.claudeSkipped} 个符号链接或超深目录`);
+    }
+  }
+  els.libraryClaudeNote.textContent = parts.join(' · ');
+  els.libraryClaudeNote.hidden = parts.length === 0;
+  els.libraryClaudeNote.classList.toggle('error', Boolean(state.library.claudeError));
+}
+
+function renderClaudeDocs() {
+  if (!els.libraryClaudeList) return;
+  updateClaudeScanButton();
+  const docs = state.library.claudeDocs;
+  const visible = filterClaudeDocs(docs, els.libraryClaudeSearch.value);
+  els.libraryClaudeList.innerHTML = '';
+
+  let emptyText = '';
+  if (!state.library.claudeScanned && state.library.claudeScanning) {
+    emptyText = '正在扫描 Claude 配置目录…';
+  } else if (!state.library.claudeScanned) {
+    emptyText = state.library.claudeError
+      ? `扫描失败：${state.library.claudeError}`
+      : '点击「扫描」查找 Claude 配置目录下的 Markdown 文档。';
+  } else if (visible.length === 0) {
+    if (docs.length === 0) {
+      emptyText = state.library.claudeRootExists
+        ? '没有找到 .md 文件。'
+        : '未找到 Claude 配置目录。';
+    } else {
+      emptyText = '没有匹配的文档。';
+    }
+  }
+
+  if (emptyText) {
+    els.libraryClaudeEmpty.hidden = false;
+    els.libraryClaudeEmpty.textContent = emptyText;
+    return;
+  }
+  els.libraryClaudeEmpty.hidden = true;
+
+  const groups = groupClaudeDocs(visible);
+  const fragment = document.createDocumentFragment();
+  for (const group of groups) {
+    const header = document.createElement('div');
+    header.className = 'library-claude-group';
+    const label = document.createElement('span');
+    label.textContent = group.label;
+    const count = document.createElement('span');
+    count.className = 'library-claude-group-count';
+    count.textContent = String(group.items.length);
+    header.append(label, count);
+    fragment.appendChild(header);
+
+    for (const item of group.items) {
+      const row = document.createElement('div');
+      row.className = 'library-row library-claude-row';
+      row.dataset.relativePath = item.relativePath;
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.title = item.relativePath;
+      if (item.relativePath === state.library.claudeSelected) row.classList.add('selected');
+
+      const badge = document.createElement('span');
+      badge.className = 'library-badge';
+      badge.textContent = 'MD';
+
+      const main = document.createElement('div');
+      main.className = 'library-row-main';
+      const title = document.createElement('div');
+      title.className = 'library-row-title';
+      const name = document.createElement('span');
+      name.className = 'library-row-name';
+      name.textContent = item.displayPath || item.relativePath;
+      title.appendChild(name);
+
+      const pathLine = document.createElement('div');
+      pathLine.className = 'library-row-path';
+      pathLine.textContent = claudeDocPathLabel(item.relativePath);
+
+      const meta = document.createElement('div');
+      meta.className = 'library-row-meta';
+      const size = document.createElement('span');
+      size.textContent = formatFileSize(item.size);
+      const modified = document.createElement('span');
+      modified.textContent = formatSessionTime(item.modifiedAt);
+      meta.append(size, modified);
+
+      main.append(title, pathLine, meta);
+      row.append(badge, main);
+      fragment.appendChild(row);
+    }
+  }
+  els.libraryClaudeList.appendChild(fragment);
+}
+
+function selectClaudeDoc(relativePath) {
+  const item = state.library.claudeDocs.find((entry) => entry.relativePath === relativePath);
+  if (!item) return;
+  state.library.claudeSelected = relativePath;
+  if (els.libraryClaudeList) {
+    for (const row of els.libraryClaudeList.querySelectorAll('.library-claude-row')) {
+      row.classList.toggle('selected', row.dataset.relativePath === relativePath);
+    }
+  }
+  loadClaudeDocPreview(relativePath);
+}
+
+function cacheClaudePreview(relativePath, preview) {
+  if (!preview || (preview.kind !== 'text' && preview.kind !== 'unsupported')) return;
+  const cache = state.library.claudePreviewCache;
+  cache.delete(relativePath);
+  cache.set(relativePath, preview);
+  while (cache.size > 20) cache.delete(cache.keys().next().value);
+}
+
+async function loadClaudeDocPreview(relativePath) {
+  if (!relativePath) {
+    state.library.claudePreviewSeq += 1;
+    state.library.claudePreviewKey = '';
+    state.library.claudePreview = null;
+    state.library.claudePreviewLoading = false;
+    renderClaudeDocPreview();
+    return;
+  }
+  const cached = state.library.claudePreviewCache.get(relativePath);
+  if (cached) {
+    state.library.claudePreviewSeq += 1;
+    state.library.claudePreviewKey = relativePath;
+    state.library.claudePreview = cached;
+    state.library.claudePreviewLoading = false;
+    renderClaudeDocPreview();
+    return;
+  }
+
+  const seq = ++state.library.claudePreviewSeq;
+  state.library.claudePreviewKey = relativePath;
+  state.library.claudePreview = null;
+  state.library.claudePreviewLoading = true;
+  renderClaudeDocPreview();
+
+  try {
+    const result = await window.desk.previewClaudeDoc(relativePath);
+    if (
+      seq !== state.library.claudePreviewSeq ||
+      state.library.claudePreviewKey !== relativePath
+    ) {
+      return;
+    }
+    state.library.claudePreviewLoading = false;
+    if (!result?.ok) {
+      const error = result?.error || '读取预览失败';
+      state.library.claudePreview = /不存在|移动|丢失/.test(error)
+        ? { kind: 'missing' }
+        : { kind: 'error', error };
+    } else {
+      state.library.claudePreview = result.preview;
+      cacheClaudePreview(relativePath, result.preview);
+    }
+  } catch (error) {
+    if (
+      seq !== state.library.claudePreviewSeq ||
+      state.library.claudePreviewKey !== relativePath
+    ) {
+      return;
+    }
+    state.library.claudePreviewLoading = false;
+    state.library.claudePreview = { kind: 'error', error: error?.message || '读取预览失败' };
+  }
+  if (!els.libraryModal.hidden && state.library.tab === 'claude') renderClaudeDocPreview();
+}
+
+function renderClaudeDocPreview() {
+  if (!els.libraryClaudePreview) return;
+  els.libraryClaudePreview.innerHTML = '';
+  const item = state.library.claudeDocs.find(
+    (entry) => entry.relativePath === state.library.claudeSelected
+  );
+  if (!item) {
+    const empty = document.createElement('div');
+    empty.className = 'library-preview-empty';
+    empty.textContent = state.library.claudeScanned
+      ? '选择左侧文档查看预览'
+      : state.library.claudeScanning
+        ? '正在扫描 Claude 配置目录…'
+        : '扫描后选择文档查看预览';
+    els.libraryClaudePreview.appendChild(empty);
+    return;
+  }
+
+  const head = document.createElement('div');
+  head.className = 'library-preview-head';
+  const title = document.createElement('h4');
+  title.textContent = item.name || item.relativePath;
+  const pathLine = document.createElement('div');
+  pathLine.className = 'library-preview-path';
+  pathLine.textContent = claudeDocPathLabel(item.relativePath);
+  head.append(title, pathLine);
+
+  const modifiedAt = formatSessionTime(item.modifiedAt);
+  const meta = document.createElement('div');
+  meta.className = 'library-preview-meta';
+  meta.textContent = [formatFileSize(item.size), modifiedAt && `修改于 ${modifiedAt}`, '只读']
+    .filter(Boolean)
+    .join(' · ');
+
+  const missing = state.library.claudePreview?.kind === 'missing';
+  const actions = document.createElement('div');
+  actions.className = 'library-preview-actions';
+  actions.append(
+    libraryActionButton(
+      '加入对话',
+      'primary-button small-button',
+      () => addClaudeDocsToChat([item.relativePath]),
+      missing
+    ),
+    libraryActionButton(
+      '在文件夹中显示',
+      'ghost-button small-button',
+      async () => {
+        const result = await window.desk.revealClaudeDoc(item.relativePath);
+        if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件夹', true);
+      },
+      missing
+    ),
+    libraryActionButton(
+      '用默认程序打开',
+      'ghost-button small-button',
+      async () => {
+        const result = await window.desk.openClaudeDoc(item.relativePath);
+        if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件', true);
+      },
+      missing
+    )
+  );
+
+  els.libraryClaudePreview.append(head, meta, actions);
+  renderLibraryPreviewBody(els.libraryClaudePreview, state.library.claudePreview, {
+    item,
+    loading: state.library.claudePreviewLoading,
+    emptyText: '选择左侧文档查看预览',
+    missingTitle: '文档已丢失',
+    missingText: '文件可能已被移动或删除，重新扫描可刷新列表。',
+  });
+}
+
+async function scanClaudeDocuments() {
+  if (state.library.claudeScanning) return;
+  const seq = ++state.library.claudeScanSeq;
+  state.library.claudeScanning = true;
+  state.library.claudeError = '';
+  updateClaudeScanButton();
+  renderClaudeDocs();
+  renderClaudeNote();
+  renderLibraryCounts();
+  if (!els.libraryModal.hidden) setLibraryStatus('正在扫描 Claude 配置目录…');
+
+  try {
+    const result = await window.desk.listClaudeDocs();
+    if (seq !== state.library.claudeScanSeq) return;
+    if (!result?.ok) throw new Error(result?.error || '扫描失败');
+
+    state.library.claudeDocs = Array.isArray(result.items) ? result.items : [];
+    state.library.claudeScanned = true;
+    state.library.claudeScannedAt = Number(result.scannedAt) || Date.now();
+    state.library.claudeRootLabel = result.root || '~/.claude';
+    state.library.claudeRootExists = result.rootExists !== false;
+    state.library.claudeTruncated = Boolean(result.truncated);
+    state.library.claudeSkipped = Number(result.skipped) || 0;
+    state.library.claudeErrors = Number(result.errors) || 0;
+    state.library.claudePreviewCache.clear();
+    state.library.claudePreviewSeq += 1;
+    state.library.claudePreviewKey = '';
+    state.library.claudePreview = null;
+    state.library.claudePreviewLoading = false;
+    if (
+      state.library.claudeSelected &&
+      !state.library.claudeDocs.some(
+        (item) => item.relativePath === state.library.claudeSelected
+      )
+    ) {
+      state.library.claudeSelected = '';
+    }
+    if (!els.libraryModal.hidden) setLibraryStatus(claudeScanSummary(result));
+  } catch (error) {
+    if (seq !== state.library.claudeScanSeq) return;
+    state.library.claudeError = error?.message || '扫描失败';
+    if (!els.libraryModal.hidden) setLibraryStatus(state.library.claudeError, true);
+  } finally {
+    if (seq !== state.library.claudeScanSeq) return;
+    state.library.claudeScanning = false;
+    updateClaudeScanButton();
+    renderLibraryCounts();
+    if (!els.libraryModal.hidden) {
+      if (state.library.tab === 'claude') {
+        renderClaudeDocs();
+        renderClaudeNote();
+        if (state.library.claudeSelected) {
+          if (!state.library.claudePreview) {
+            loadClaudeDocPreview(state.library.claudeSelected);
+          } else {
+            renderClaudeDocPreview();
+          }
+        } else {
+          renderClaudeDocPreview();
+        }
+      }
+    }
+  }
+}
+
+function switchLibraryTab(tab, { force = false } = {}) {
+  const next = tab === 'snippets' ? 'snippets' : tab === 'claude' ? 'claude' : 'files';
+  if (next === state.library.tab) return true;
+  if (!force && !confirmDiscardSnippet()) return false;
+  state.library.snippetEditor = null;
+  state.library.tab = next;
+  if (next === 'snippets') {
+    const snippets = state.library.items.filter((item) => item.kind === 'snippet');
+    if (!snippets.some((item) => item.id === state.library.selectedSnippetId)) {
+      state.library.selectedSnippetId = snippets[0]?.id || '';
+    }
+  }
+  renderLibrary();
+  if (next === 'claude') {
+    els.libraryClaudeSearch?.focus();
+    if (
+      state.library.claudeSelected &&
+      !state.library.claudePreview &&
+      !state.library.claudePreviewLoading
+    ) {
+      loadClaudeDocPreview(state.library.claudeSelected);
+    }
+  } else if (next === 'files' && state.library.selectedFileId) {
+    loadLibraryFilePreview(state.library.selectedFileId);
+  }
+  return true;
+}
+
+async function refreshLibrary() {
+  const seq = ++state.library.loadSeq;
+  try {
+    const result = await window.desk.listLibrary();
+    if (seq !== state.library.loadSeq || els.libraryModal.hidden) return;
+    if (!result?.ok) {
+      setLibraryStatus(result?.error || '读取资料库失败', true);
+      return;
+    }
+    setLibraryItems(result.items);
+    if (state.library.tab === 'claude') renderLibraryCounts();
+    else renderLibrary();
+  } catch (error) {
+    if (seq !== state.library.loadSeq || els.libraryModal.hidden) return;
+    setLibraryStatus(error?.message || '读取资料库失败', true);
+  }
+}
+
+async function openLibraryModal() {
+  els.usageModal.hidden = true;
+  els.settingsModal.hidden = true;
+  state.library.snippetEditor = null;
+  state.library.preview = null;
+  state.library.previewId = '';
+  state.library.previewLoading = false;
+  els.libraryModal.hidden = false;
+  setLibraryStatus('');
+  renderLibrary();
+
+  const search =
+    state.library.tab === 'snippets'
+      ? els.librarySnippetSearch
+      : state.library.tab === 'claude'
+        ? els.libraryClaudeSearch
+        : els.libraryFileSearch;
+  search?.focus();
+
+  await refreshLibrary();
+  if (els.libraryModal.hidden) return;
+
+  if (state.library.tab === 'claude') {
+    renderLibrary();
+    if (
+      state.library.claudeSelected &&
+      !state.library.claudePreview &&
+      !state.library.claudePreviewLoading
+    ) {
+      loadClaudeDocPreview(state.library.claudeSelected);
+    }
+    return;
+  }
+
+  if (state.library.tab === 'files') {
+    const files = state.library.items.filter((item) => item.kind === 'file');
+    if (!files.some((item) => item.id === state.library.selectedFileId)) {
+      state.library.selectedFileId = files[0]?.id || '';
+    }
+    renderLibraryFiles();
+    if (state.library.selectedFileId) await loadLibraryFilePreview(state.library.selectedFileId);
+    else renderLibraryFilePreview();
+  } else {
+    const snippets = state.library.items.filter((item) => item.kind === 'snippet');
+    if (!snippets.some((item) => item.id === state.library.selectedSnippetId)) {
+      state.library.selectedSnippetId = snippets[0]?.id || '';
+    }
+    renderLibrarySnippets();
+    renderLibrarySnippetPreview();
+  }
+}
+
+function closeLibraryModal({ force = false } = {}) {
+  if (!force && !confirmDiscardSnippet()) return false;
+  clearTimeout(claudeSearchTimer);
+  claudeSearchTimer = null;
+  state.library.loadSeq += 1;
+  state.library.previewSeq += 1;
+  state.library.snippetEditor = null;
+  state.library.preview = null;
+  state.library.previewId = '';
+  state.library.previewLoading = false;
+  els.libraryModal.hidden = true;
+  setLibraryStatus('');
+  return true;
+}
+
 /* ---------------- MCP 新增/删除 ---------------- */
 
 function toggleMcpForm(show) {
@@ -3903,6 +5219,7 @@ async function closeSessionBackend(sessionId) {
   dropDraft(key);
   clearPrompts(key);
   if (state.activeKey === key) {
+    clearApprovalDock();
     state.activeKey = null;
     state.sessionActive = false;
     state.preCompactView = null;
@@ -4228,7 +5545,9 @@ async function resumeSession(session) {
     return;
   }
 
-  // 切走前保存旧会话草稿；先 touch 目标，避免随后保存时把目标淘汰
+  // 切走前结束反馈模式并保存旧会话草稿；先 touch 目标，避免随后保存时把目标淘汰
+  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: true });
+  hideSessionTimeTip();
   state.drafts.get(key);
   saveDraft(state.activeKey);
 
@@ -4256,6 +5575,7 @@ async function resumeSession(session) {
   state.toolGroup = null;
   state.thinkingGroup = null;
   clearPlanDock();
+  clearApprovalDock();
   state.planCards.clear();
   state.streamEl = null;
   state.commands = state.commandsByKey.get(key) || [];
@@ -4365,6 +5685,9 @@ async function resumeSession(session) {
 /* ---------------- 权限弹窗 ---------------- */
 
 function clearPrompts(key) {
+  if (state.planFeedback?.key === key) {
+    endPlanFeedback({ restore: true, keepDraft: false });
+  }
   state.permissionQueue = state.permissionQueue.filter((entry) => entry.key !== key);
   state.questionQueue = state.questionQueue.filter((request) => request.__key !== key);
   for (const [planKey, record] of [...state.pendingPlans]) {
@@ -4464,12 +5787,12 @@ function ticketClock(createdAt) {
 }
 
 function updateTicketClocks() {
-  const sheet = document.querySelector('.ticket-sheet');
-  if (!sheet) return;
-  const ticket = pendingTickets(state.activeKey)[0];
-  if (!ticket) return;
-  const clock = sheet.querySelector('.ticket-clock');
-  if (clock) clock.textContent = `待审批 · ${ticketClock(ticket.createdAt)}`;
+  for (const ticket of pendingTickets(state.activeKey)) {
+    const sheet = ticketSheets.get(ticket);
+    if (!sheet || !sheet.isConnected) continue;
+    const clock = sheet.querySelector('.ticket-clock');
+    if (clock) clock.textContent = `待审批 · ${ticketClock(ticket.createdAt)}`;
+  }
 }
 
 function ticketKindLabel(ticket) {
@@ -4484,6 +5807,8 @@ function ticketActivityLabel(ticket) {
   return '等待你确认权限…';
 }
 
+const ticketSheets = new WeakMap();
+
 function pendingTickets(key) {
   return (state.ticketQueueByKey.get(key) || []).filter((ticket) => ticket.status === 'pending');
 }
@@ -4496,7 +5821,7 @@ function openTicket(key, ticket) {
   if (!key || !ticket) return;
   const list = state.ticketQueueByKey.get(key) || [];
   if (ticket.id && list.some((item) => item.id === ticket.id && item.kind === ticket.kind)) {
-    renderInlineApprovals(key);
+    renderTicketSurface(key, ticket);
     return;
   }
   list.push(ticket);
@@ -4507,7 +5832,7 @@ function openTicket(key, ticket) {
   const label = ticketActivityLabel(ticket);
   if (key === state.activeKey) setActivity(label);
   else rememberActivity(key, label);
-  renderInlineApprovals(key);
+  renderTicketSurface(key, ticket);
   renderSessionGroups();
 }
 
@@ -4529,30 +5854,73 @@ function expireTicketsForKey(key) {
   const list = state.ticketQueueByKey.get(key) || [];
   const pending = list.filter((ticket) => ticket.status === 'pending');
   if (pending.length === 0) return;
+  if (state.planFeedback?.key === key && pending.includes(state.planFeedback.ticket)) {
+    endPlanFeedback({ restore: true, keepDraft: false });
+  }
   for (const ticket of pending) ticket.status = 'expired';
   state.ticketQueueByKey.set(
     key,
     list.filter((ticket) => ticket.status !== 'expired')
   );
-  renderInlineApprovals(key);
+  renderApprovals(key);
   renderSessionGroups();
 }
 
-function renderInlineApprovals(key = state.activeKey) {
+function clearApprovalDock() {
+  if (!els.approvalDock) return;
+  els.approvalDock.innerHTML = '';
+  els.approvalDock.hidden = true;
+}
+
+function renderApprovals(key = state.activeKey) {
   if (state.uiMode !== 'ticket' || !key || key !== state.activeKey || state.replaying) return;
-  for (const old of els.messages.querySelectorAll('.inline-approvals')) old.remove();
   const tickets = pendingTickets(key);
-  if (tickets.length === 0) return;
+  renderApprovalDock(tickets);
+  renderPermissionInline(tickets);
+}
+
+function renderTicketSurface(key, ticket) {
+  if (state.uiMode !== 'ticket' || !key || key !== state.activeKey || state.replaying) return;
+  const tickets = pendingTickets(key);
+  if (ticket.kind === 'permission') renderPermissionInline(tickets);
+  else renderApprovalDock(tickets);
+}
+
+function renderApprovalDock(tickets) {
+  if (!els.approvalDock) return;
+  els.approvalDock.innerHTML = '';
+  const items = tickets.filter((ticket) => ticket.kind === 'question' || ticket.kind === 'plan');
+  if (items.length === 0) {
+    els.approvalDock.hidden = true;
+    return;
+  }
+  const nearBottom =
+    els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 160;
+  const head = document.createElement('div');
+  head.className = 'approval-dock-head';
+  head.textContent = `${items.length} 项待处理 · 处理后可继续`;
+  els.approvalDock.appendChild(head);
+  for (const ticket of items) {
+    els.approvalDock.appendChild(buildTicketSheet(ticket));
+  }
+  els.approvalDock.hidden = false;
+  if (nearBottom) scrollToBottom();
+}
+
+function renderPermissionInline(tickets) {
+  for (const old of els.messages.querySelectorAll('.inline-approvals')) old.remove();
+  const items = tickets.filter((ticket) => ticket.kind === 'permission');
+  if (items.length === 0) return;
 
   removeWelcome();
   const wrap = document.createElement('div');
   wrap.className = 'inline-approvals';
   const head = document.createElement('div');
   head.className = 'inline-approvals-head';
-  head.textContent = `${tickets.length} 项待审批 · 可直接在对话里处理`;
+  head.textContent = `${items.length} 项待审批 · 可直接在对话里处理`;
   wrap.appendChild(head);
 
-  for (const ticket of tickets) {
+  for (const ticket of items) {
     const sheet = buildTicketSheet(ticket);
     sheet.classList.add('inline');
     wrap.appendChild(sheet);
@@ -4702,17 +6070,10 @@ function buildPlanBody(ticket, body) {
   section2.appendChild(path);
   body.appendChild(section2);
 
-  const section3 = ticketSection('03', '反馈', '拒绝时发送');
-  const feedback = document.createElement('textarea');
-  feedback.className = 'ticket-feedback';
-  feedback.placeholder = '如果拒绝，告诉 Claude 需要怎么改…';
-  section3.appendChild(feedback);
-  body.appendChild(section3);
-
   const raw = document.createElement('details');
   raw.className = 'ticket-raw';
   const summary = document.createElement('summary');
-  summary.textContent = '04 原始请求';
+  summary.textContent = '03 原始请求';
   const pre = document.createElement('pre');
   pre.textContent = JSON.stringify(
     {
@@ -4793,7 +6154,7 @@ function buildPlanActions(ticket, sheet, actions) {
   reject.type = 'button';
   reject.className = 'ticket-reject';
   reject.textContent = '拒绝并反馈';
-  reject.addEventListener('click', () => submitTicket(ticket, 'reject', sheet));
+  reject.addEventListener('click', () => beginPlanFeedback(ticket));
 
   const approve = document.createElement('button');
   approve.type = 'button';
@@ -4812,7 +6173,9 @@ function buildTicketSheet(ticket) {
   const sheet = document.createElement('article');
   sheet.className = 'ticket-sheet';
   sheet.dataset.kind = ticket.kind;
+  sheet.dataset.ticketId = ticket.id || '';
   sheet.tabIndex = -1;
+  ticketSheets.set(ticket, sheet);
 
   const head = document.createElement('header');
   head.className = 'ticket-sheet-head';
@@ -4901,13 +6264,15 @@ async function switchPlanPermissionMode(key) {
   await window.desk.saveSettings({ permissionMode: 'default' });
 }
 
-async function submitTicket(ticket, action, sheet) {
+async function submitTicket(ticket, action, sheet, feedback = '') {
   if (!ticket || state.ticketSubmitting === ticket.id) return;
   const key = ticket.key;
   state.ticketSubmitting = ticket.id;
-  sheet.querySelectorAll('button').forEach((button) => {
-    button.disabled = true;
-  });
+  if (sheet) {
+    sheet.querySelectorAll('button').forEach((button) => {
+      button.disabled = true;
+    });
+  }
 
   let result;
   try {
@@ -4929,19 +6294,18 @@ async function submitTicket(ticket, action, sheet) {
     } else {
       // 和旧 submitPlanDecision 一致：提交后立即移出 pending，避免 Esc/计时/切会话残留
       state.pendingPlans.delete(planKeyFor(ticket.key, ticket.toolUseId, ticket.id));
-      const feedback = sheet.querySelector('.ticket-feedback')?.value.trim() || '';
       result = await window.desk.respondPlan({
         key,
         id: ticket.id,
         decision: action === 'approve' ? 'approve' : 'reject',
-        feedback: action === 'reject' ? feedback : undefined,
+        feedback: action === 'reject' ? String(feedback || '').trim() : undefined,
       });
     }
   } catch (error) {
     result = { ok: false, error: error?.message || String(error) };
   }
 
-  if (result?.ok) {
+  if (result?.ok && sheet) {
     const stamp = document.createElement('div');
     stamp.className = 'ticket-stamp';
     stamp.textContent = ticketResultLabel(ticket, action);
@@ -4969,9 +6333,77 @@ async function submitTicket(ticket, action, sheet) {
 
   if (!hasPendingPromptFor(key)) resumeTurnTiming(key);
   recalcAwaitingUser();
-  renderInlineApprovals(key);
+  renderApprovals(key);
   renderSessionGroups();
   state.ticketSubmitting = null;
+}
+
+/* ---------------- 计划拒绝反馈（复用主输入框） ---------------- */
+
+function beginPlanFeedback(ticket) {
+  if (!ticket || ticket.kind !== 'plan' || ticket.status !== 'pending') return;
+  if (ticket.key !== state.activeKey || state.ticketSubmitting === ticket.id) return;
+  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: true });
+
+  state.planFeedback = {
+    ticket,
+    key: ticket.key,
+    snapshot: {
+      text: els.input.value,
+      attachments: state.attachments.slice(),
+      start: els.input.selectionStart ?? 0,
+      end: els.input.selectionEnd ?? 0,
+    },
+  };
+  els.input.value = ticket.feedbackDraft || '';
+  state.attachments = [];
+  renderAttachments();
+  hideSlashPalette();
+  renderComposerMode();
+  els.input.focus();
+  try {
+    const length = els.input.value.length;
+    els.input.setSelectionRange(length, length);
+  } catch {
+    /* 忽略 */
+  }
+  autosize();
+}
+
+function endPlanFeedback({ restore = true, keepDraft = false } = {}) {
+  const current = state.planFeedback;
+  if (!current) return;
+  if (current.ticket) {
+    current.ticket.feedbackDraft = keepDraft ? els.input.value : '';
+  }
+  state.planFeedback = null;
+  if (restore && current.snapshot) {
+    els.input.value = current.snapshot.text;
+    state.attachments = current.snapshot.attachments.slice();
+    renderAttachments();
+    autosize();
+    try {
+      els.input.setSelectionRange(current.snapshot.start, current.snapshot.end);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  renderComposerMode();
+}
+
+function submitPlanFeedback() {
+  const current = state.planFeedback;
+  if (!current) return;
+  const text = els.input.value.trim();
+  const ticket = current.ticket;
+  const sheet = ticketSheets.get(ticket) || null;
+  endPlanFeedback({ restore: true, keepDraft: false });
+  submitTicket(ticket, 'reject', sheet, text);
+}
+
+function onSendClick() {
+  if (state.planFeedback) submitPlanFeedback();
+  else sendMessage();
 }
 
 /* ---------------- 提问面板 ---------------- */
@@ -5567,7 +6999,7 @@ function handlePlan(key, request) {
 function applyPendingPlans(key) {
   if (!key || key !== state.activeKey || state.replaying) return;
   if (state.uiMode === 'ticket') {
-    renderInlineApprovals(key);
+    renderApprovals(key);
     return;
   }
   for (const pendingRecord of [...state.pendingPlans.values()]) {
@@ -5726,6 +7158,10 @@ function handleCommands(commands) {
 }
 
 function updateSlashPalette() {
+  if (state.planFeedback) {
+    hideSlashPalette();
+    return;
+  }
   const value = els.input.value;
   if (!value.startsWith('/') || value.includes(' ') || state.commands.length === 0) {
     hideSlashPalette();
@@ -5904,6 +7340,7 @@ const NEW_DRAFT_KEY = '__composer__';
 
 /** 按会话保存输入框草稿（文字 + 附件），切走不串台。 */
 function saveDraft(key) {
+  if (state.planFeedback) return;
   const draftKey = key || NEW_DRAFT_KEY;
   const text = els.input.value;
   if (!text && state.attachments.length === 0) {
@@ -5919,6 +7356,7 @@ function saveDraft(key) {
 }
 
 function restoreDraft(key) {
+  if (state.planFeedback) return;
   const draft = state.drafts.get(key || NEW_DRAFT_KEY);
   els.input.value = draft?.text || '';
   state.attachments = draft ? draft.attachments.slice() : [];
@@ -5990,6 +7428,7 @@ async function ensureSession() {
 }
 
 async function sendMessage() {
+  if (state.planFeedback) return;
   if (state.sending || state.replaying) return;
   const text = els.input.value.trim();
   const attachments = state.attachments.slice();
@@ -6195,8 +7634,34 @@ async function init() {
     }
   }
 
-  els.send.addEventListener('click', sendMessage);
+  els.send.addEventListener('click', onSendClick);
   els.stop.addEventListener('click', stopCurrent);
+  els.feedbackCancel.addEventListener('click', () =>
+    endPlanFeedback({ restore: true, keepDraft: false })
+  );
+
+  els.sessionList.addEventListener('mouseover', (event) => {
+    const item = event.target.closest?.('.session-item');
+    if (!item) return;
+    if (event.relatedTarget && item.contains(event.relatedTarget)) return;
+    scheduleSessionTimeTip(item);
+  });
+  els.sessionList.addEventListener('mouseout', (event) => {
+    const item = event.target.closest?.('.session-item');
+    if (!item) return;
+    if (event.relatedTarget && item.contains(event.relatedTarget)) return;
+    clearTimeout(sessionTipShowTimer);
+    sessionTipHideTimer = setTimeout(hideSessionTimeTip, 80);
+  });
+  els.sessionList.addEventListener('focusin', (event) => {
+    const item = event.target.closest?.('.session-item');
+    if (item) scheduleSessionTimeTip(item);
+  });
+  els.sessionList.addEventListener('focusout', hideSessionTimeTip);
+  els.sessionList.addEventListener('scroll', hideSessionTimeTip, { passive: true });
+  window.addEventListener('resize', hideSessionTimeTip);
+  window.addEventListener('blur', hideSessionTimeTip);
+  document.addEventListener('mousedown', hideSessionTimeTip, true);
   $('new-session').addEventListener('click', newSession);
   $('refresh-sessions').addEventListener('click', () => refreshSessions(true));
   els.addDirectory.addEventListener('click', pickDirectoryAndOpen);
@@ -6284,8 +7749,47 @@ async function init() {
     els.trashArrow.textContent = els.trashList.hidden ? '▸' : '▾';
   });
 
+  els.openLibrary.addEventListener('click', openLibraryModal);
+  els.libraryClose.addEventListener('click', () => closeLibraryModal());
+  els.libraryModal.addEventListener('click', (event) => {
+    if (event.target === els.libraryModal) closeLibraryModal();
+  });
+  for (const tab of libraryTabs) {
+    tab.addEventListener('click', () => switchLibraryTab(tab.dataset.libraryTab));
+  }
+  els.libraryAddFiles.addEventListener('click', addLibraryFiles);
+  els.libraryNewSnippet.addEventListener('click', () => openLibrarySnippetEditor());
+  els.libraryFileBulkAdd.addEventListener('click', () =>
+    addLibraryItemsToChat([...state.library.checked])
+  );
+  els.libraryFileSearch.addEventListener('input', renderLibraryFiles);
+  els.librarySnippetSearch.addEventListener('input', renderLibrarySnippets);
+  els.libraryClaudeScan.addEventListener('click', scanClaudeDocuments);
+  els.libraryClaudeSearch.addEventListener('input', () => {
+    clearTimeout(claudeSearchTimer);
+    claudeSearchTimer = setTimeout(() => {
+      claudeSearchTimer = null;
+      renderClaudeDocs();
+    }, 120);
+  });
+  els.libraryClaudeList.addEventListener('click', (event) => {
+    const row = event.target.closest('.library-claude-row');
+    if (row) selectClaudeDoc(row.dataset.relativePath);
+  });
+  els.libraryClaudeList.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target.closest('.library-claude-row');
+    if (!row) return;
+    event.preventDefault();
+    selectClaudeDoc(row.dataset.relativePath);
+  });
+
   els.input.addEventListener('input', () => {
     autosize();
+    if (state.planFeedback) {
+      state.planFeedback.ticket.feedbackDraft = els.input.value;
+      return;
+    }
     updateSlashPalette();
   });
   els.attach.addEventListener('click', pickAttachments);
@@ -6311,6 +7815,22 @@ async function init() {
     });
   }
   els.input.addEventListener('keydown', (event) => {
+    if (state.planFeedback) {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        endPlanFeedback({ restore: true, keepDraft: false });
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        submitPlanFeedback();
+        return;
+      }
+      return;
+    }
     if (!els.slashPalette.hidden) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -6351,6 +7871,14 @@ async function init() {
       return;
     }
     if (event.key !== 'Escape') return;
+    if (!els.libraryModal.hidden) {
+      closeLibraryModal();
+      return;
+    }
+    if (state.planFeedback) {
+      endPlanFeedback({ restore: true, keepDraft: false });
+      return;
+    }
     if (!els.sessionMenu.hidden) {
       closeSessionMenu();
       return;
@@ -6510,7 +8038,7 @@ async function init() {
     }
   });
   window.desk.onQuickSend(({ text }) => {
-    if (!text) return;
+    if (!text || state.planFeedback) return;
     els.input.value = text;
     autosize();
     if (!state.sending) sendMessage();
@@ -6547,6 +8075,7 @@ async function init() {
   setInterval(updateTicketClocks, 1000);
   refreshTodayUsage();
   els.input.focus();
+  renderComposerMode();
   autosize();
 }
 

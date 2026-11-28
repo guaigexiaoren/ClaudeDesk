@@ -24,4 +24,16 @@ function formatStallLabel(idleMs) {
   return '';
 }
 
-module.exports = { formatDuration, formatStallLabel };
+/** 会话列表悬浮提示：本地时间 YYYY-MM-DD HH:mm；无效值返回空串。 */
+function formatSessionTime(ts) {
+  const value = Number(ts);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (part) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+module.exports = { formatDuration, formatStallLabel, formatSessionTime };
