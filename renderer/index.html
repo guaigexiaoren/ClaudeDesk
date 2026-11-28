@@ -14,6 +14,7 @@
   <body>
     <div id="app">
       <aside id="sidebar">
+        <div class="sidebar-titlebar" aria-hidden="true"></div>
         <button id="new-session" class="primary-button">＋ 新建会话</button>
 
         <div class="sidebar-section grow">
@@ -107,6 +108,26 @@
       <main id="main">
         <header id="topbar">
           <div class="topbar-left">
+            <button
+              id="toggle-sidebar"
+              class="icon-button"
+              title="切换侧边栏 (Ctrl+\\)"
+              aria-label="切换侧边栏"
+              aria-pressed="false"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="3" width="12" height="10" rx="2"></rect>
+                <path d="M6 3v10"></path>
+              </svg>
+            </button>
             <span id="status-dot" class="dot idle"></span>
             <span id="session-title">新会话</span>
           </div>
@@ -286,26 +307,10 @@
               <div class="setting-row">
                 <span>外观</span>
                 <div id="theme-options" class="theme-options" role="group" aria-label="外观主题">
-                  <button type="button" class="theme-option" data-theme="dark">暖黑</button>
+                  <button type="button" class="theme-option" data-theme="system">跟随系统</button>
                   <button type="button" class="theme-option" data-theme="pure">纯黑</button>
-                  <button type="button" class="theme-option" data-theme="light">白色</button>
                 </div>
               </div>
-              <div class="setting-row">
-                <span>强调色</span>
-                <div
-                  id="accent-swatches"
-                  class="accent-swatches"
-                  role="group"
-                  aria-label="强调色"
-                ></div>
-                <span id="accent-name" class="setting-value"></span>
-              </div>
-              <label class="setting-row">
-                <span title="影响对话正文和左侧会话列表">字号</span>
-                <input id="font-size" type="range" min="12" max="20" step="1" title="影响对话正文和左侧会话列表" />
-                <span id="font-size-value" class="setting-value">14</span>
-              </label>
               <label class="setting-row">
                 <span>简洁对话</span>
                 <input id="concise-mode" type="checkbox" />

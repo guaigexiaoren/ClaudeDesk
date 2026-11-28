@@ -19,7 +19,7 @@ import {
   lastTurnTiming,
 } from './turn-timing.js';
 import { normalizeTheme } from './theme.js';
-import { ACCENT_KEYS, resolveAccent } from './accent.js';
+import { resolveAccent } from './accent.js';
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -149,6 +149,8 @@ const state = {
   cwd: '',
   accent: 'claude',
   theme: 'dark',
+  themeMode: 'system',
+  sidebarCollapsed: false,
   model: 'default',
   permissionMode: 'default',
   sessionId: null,
@@ -277,11 +279,8 @@ const els = {
   settingsModal: $('settings-modal'),
   usageModal: $('usage-modal'),
   usageClose: $('usage-close'),
-  accentSwatches: $('accent-swatches'),
-  accentName: $('accent-name'),
+  toggleSidebar: $('toggle-sidebar'),
   themeOptions: $('theme-options'),
-  fontSize: $('font-size'),
-  fontSizeValue: $('font-size-value'),
   settingsCwd: $('settings-cwd'),
   settingsVersion: $('settings-version'),
   checkUpdate: $('check-update'),
@@ -2122,51 +2121,53 @@ function applyAccent(key) {
   root.setProperty('--accent-ink', accent.ink);
   root.setProperty('--on-accent', accent.on);
   document.documentElement.dataset.accent = accent.key;
-  renderAccentSwatches();
+}
+
+const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+/** 外观跟随系统：深色用 Claude 暖炭灰，浅色用象牙白。 */
+function systemTheme() {
+  return systemThemeQuery.matches ? 'dark' : 'light';
 }
 
 function applyTheme(value) {
   const theme = normalizeTheme(value);
   state.theme = theme;
   document.documentElement.dataset.theme = theme;
-  // 黑/白等中性强调需要按新主题重新解析明暗
+  // 强调色 token 会随主题明暗重新解析
   applyAccent(state.accent);
+}
+
+function currentTheme() {
+  return state.themeMode === 'pure' ? 'pure' : systemTheme();
+}
+
+function applyThemeMode(mode) {
+  state.themeMode = mode === 'pure' ? 'pure' : 'system';
+  applyTheme(currentTheme());
   renderThemeOptions();
 }
 
 function renderThemeOptions() {
   if (!els.themeOptions) return;
   for (const button of els.themeOptions.querySelectorAll('.theme-option')) {
-    const active = button.dataset.theme === state.theme;
+    const active = button.dataset.theme === state.themeMode;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
 }
 
-function renderAccentSwatches() {
-  els.accentSwatches.innerHTML = '';
-  for (const key of ACCENT_KEYS) {
-    const accent = resolveAccent(key, state.theme);
-    const swatch = document.createElement('button');
-    swatch.className = `swatch${key === state.accent ? ' active' : ''}`;
-    // 中性强调与部分底色接近，加一圈中性描边保证可见
-    if (accent.isNeutral) swatch.classList.add('swatch-edge');
-    swatch.style.background = accent.color;
-    swatch.title = accent.isNeutral ? `${accent.label}（随主题自适应）` : accent.label;
-    swatch.setAttribute('aria-label', accent.label);
-    swatch.setAttribute('aria-pressed', key === state.accent ? 'true' : 'false');
-    swatch.addEventListener('click', () => {
-      applyAccent(key);
-      window.desk.saveSettings({ accent: state.accent });
-    });
-    els.accentSwatches.appendChild(swatch);
+function applySidebarCollapsed() {
+  document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+  if (els.toggleSidebar) {
+    els.toggleSidebar.setAttribute('aria-pressed', state.sidebarCollapsed ? 'true' : 'false');
   }
-  if (els.accentName) {
-    const current = resolveAccent(state.accent, state.theme);
-    els.accentName.textContent = current.isNeutral
-      ? `${current.label} · 随主题自适应`
-      : current.label;
-  }
+}
+
+function toggleSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  applySidebarCollapsed();
+  window.desk.saveSettings({ sidebarCollapsed: state.sidebarCollapsed });
 }
 
 function updateSessionTitle(title) {
@@ -6153,6 +6154,7 @@ async function init() {
   if (initial?.ok) {
     state.settings = initial.settings || {};
     state.platform = initial.platform || '';
+    document.documentElement.dataset.platform = state.platform;
     applyShortcutTip();
     state.conciseMode = initial.settings.conciseMode !== false;
     els.conciseMode.checked = state.conciseMode;
@@ -6164,16 +6166,16 @@ async function init() {
     state.permissionMode = modeValue;
     renderPermissionMode(modeValue);
     if (modeValue !== initialMode) window.desk.saveSettings({ permissionMode: modeValue });
-    const initialTheme = normalizeTheme(state.settings.theme);
-    // 先确定强调色（可能是已保存的 black/white），由 applyTheme 统一按主题解析
-    state.accent = resolveAccent(state.settings.accent, initialTheme).key;
-    applyTheme(initialTheme);
-    if (initialTheme !== state.settings.theme) window.desk.saveSettings({ theme: initialTheme });
-
-    const fontSize = state.settings.fontSize || 14;
-    els.fontSize.value = String(fontSize);
-    els.fontSizeValue.textContent = String(fontSize);
-    document.documentElement.style.setProperty('--base-font-size', `${fontSize}px`);
+    // 外观默认跟随系统，也可手动选纯黑；强调色固定为 Claude 橙
+    state.accent = 'claude';
+    state.themeMode = initial.settings.theme === 'pure' ? 'pure' : 'system';
+    applyTheme(currentTheme());
+    renderThemeOptions();
+    systemThemeQuery.addEventListener('change', () => {
+      if (state.themeMode === 'system') applyTheme(systemTheme());
+    });
+    state.sidebarCollapsed = initial.settings.sidebarCollapsed === true;
+    applySidebarCollapsed();
 
     const build = initial.build || {};
     const buildCommit = build.commit
@@ -6338,6 +6340,11 @@ async function init() {
   });
 
   document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key === '\\') {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       openFindBar();
@@ -6474,21 +6481,12 @@ async function init() {
     }
   });
 
-  els.fontSize.addEventListener('input', () => {
-    const value = Number(els.fontSize.value);
-    els.fontSizeValue.textContent = String(value);
-    document.documentElement.style.setProperty('--base-font-size', `${value}px`);
-  });
-  els.fontSize.addEventListener('change', () => {
-    window.desk.saveSettings({ fontSize: Number(els.fontSize.value) });
-  });
+  els.toggleSidebar?.addEventListener('click', toggleSidebar);
 
   els.themeOptions?.querySelectorAll('.theme-option').forEach((button) => {
     button.addEventListener('click', () => {
-      const theme = normalizeTheme(button.dataset.theme);
-      if (theme === state.theme) return;
-      applyTheme(theme);
-      window.desk.saveSettings({ theme });
+      applyThemeMode(button.dataset.theme);
+      window.desk.saveSettings({ theme: state.themeMode });
     });
   });
 

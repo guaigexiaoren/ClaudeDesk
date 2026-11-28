@@ -3,9 +3,9 @@
 const THEMES = ['dark', 'pure', 'light'];
 
 const THEME_BACKGROUNDS = {
-  dark: '#14100e',
+  dark: '#1f1e1d',
   pure: '#0b0b0b',
-  light: '#f6f3ee',
+  light: '#faf9f5',
 };
 
 const THEME_LABELS = {

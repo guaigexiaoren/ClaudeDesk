@@ -1,27 +1,27 @@
 :root {
-  --bg: color-mix(in srgb, var(--accent) 5%, #14100e);
-  --panel: color-mix(in srgb, var(--accent) 6%, #1b1613);
-  --panel-2: color-mix(in srgb, var(--accent) 8%, #241d18);
-  --panel-3: color-mix(in srgb, var(--accent) 10%, #2d241e);
-  --border: color-mix(in srgb, var(--accent) 16%, #3a2f27);
-  --code-bg: color-mix(in srgb, var(--accent) 5%, #100d0b);
-  --text: #e8e0d6;
-  --muted: #a89a8b;
-  --faint: #7a6e61;
+  --bg: #1f1e1d;
+  --panel: #262624;
+  --panel-2: #30302e;
+  --panel-3: #3a3937;
+  --border: #3e3d3a;
+  --code-bg: #141413;
+  --text: #f5f4ed;
+  --muted: #b8b5ae;
+  --faint: #8e8b84;
   --accent: #d97757;
   --accent-soft: rgba(217, 119, 87, 0.14);
   --accent-border: rgba(217, 119, 87, 0.35);
-  --green: #3fb950;
-  --red: #e5534b;
-  --yellow: #d29922;
+  --green: #4e9a6a;
+  --red: #c65a4a;
+  --yellow: #d9a441;
   --tone-claude: #d97757;
   --tone-blue: #4f8cff;
   --tone-green: #3fb950;
   --tone-purple: #a371f7;
   --tone-pink: #ec6cb9;
   --tone-amber: #d29922;
-  --desk: color-mix(in srgb, var(--accent) 4%, #151210);
-  --desk-2: color-mix(in srgb, var(--accent) 6%, #211c17);
+  --desk: #1f1e1d;
+  --desk-2: #262624;
   --ticket-paper: var(--panel-2);
   --ticket-paper-2: var(--panel-3);
   --ticket-ink: var(--text);
@@ -29,8 +29,9 @@
   --ticket-line: var(--border);
   --stamp: var(--accent);
   --radius: 10px;
-  --font-ui: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'Courier New', monospace;
+  --font-ui: 'Anthropic Sans', 'Styrene B', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --font-display: 'Anthropic Serif', 'Copernicus', 'Tiempos Headline', Georgia, 'Songti SC', serif;
+  --font-mono: 'Anthropic Mono', 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'Courier New', monospace;
   --base-font-size: 14px;
   --on-accent: #1a120f;
   --accent-ink: var(--accent);
@@ -40,6 +41,21 @@
   --error-text: #fca5a5;
   --scrollbar-thumb: #2f353f;
   --scrollbar-thumb-hover: #3b424e;
+  --material-sidebar: color-mix(in srgb, var(--panel) 78%, transparent);
+  --material-toolbar: color-mix(in srgb, var(--panel) 82%, transparent);
+  --material-popover: color-mix(in srgb, var(--panel) 88%, transparent);
+  --material-modal: color-mix(in srgb, var(--panel) 94%, transparent);
+  --material-blur: blur(20px) saturate(180%);
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-active: rgba(255, 255, 255, 0.09);
+  --shadow-sm: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.12);
+  --shadow-md: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.22);
+  --shadow-lg:
+    0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.18),
+    0 8px 30px rgba(0, 0, 0, 0.26), 0 24px 60px rgba(0, 0, 0, 0.18);
+  --ease-out: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --duration-fast: 150ms;
+  --duration-normal: 250ms;
   color-scheme: dark;
 }
 
@@ -68,32 +84,56 @@
   --error-text: #ff9a9a;
   --scrollbar-thumb: #2a2a2a;
   --scrollbar-thumb-hover: #3a3a3a;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-active: rgba(255, 255, 255, 0.1);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg: color-mix(in srgb, var(--accent) 3%, #f6f3ee);
-  --panel: color-mix(in srgb, var(--accent) 2%, #fbf9f5);
-  --panel-2: color-mix(in srgb, var(--accent) 4%, #f1ece5);
-  --panel-3: color-mix(in srgb, var(--accent) 7%, #e8e1d8);
-  --border: color-mix(in srgb, var(--accent) 12%, #d6cec3);
-  --code-bg: color-mix(in srgb, var(--accent) 2%, #f5f2ec);
-  --text: #2b2521;
-  --muted: #5f574f;
-  --faint: #786d63;
-  --green: #1a7f37;
-  --red: #cf222e;
-  --yellow: #9a6700;
-  --desk: color-mix(in srgb, var(--accent) 3%, #ece7df);
-  --desk-2: color-mix(in srgb, var(--accent) 5%, #e4ddd4);
-  --accent-ink: color-mix(in srgb, var(--accent) 65%, #1a120f);
+  --bg: #faf9f5;
+  --panel: #f5f4ed;
+  --panel-2: #f0eee6;
+  --panel-3: #e8e6dc;
+  --border: #e3e1d8;
+  --code-bg: #f5f4ed;
+  --text: #141413;
+  --muted: #6b6a64;
+  --faint: #8e8b84;
+  --green: #3e7b4f;
+  --red: #b33a2b;
+  --yellow: #9a6a1f;
+  --desk: #f5f4ed;
+  --desk-2: #f0eee6;
+  --accent-ink: #a34e32;
   --border-strong: #b9b1a7;
   --shadow-color: rgba(60, 45, 30, 0.16);
   --scrim: rgba(35, 28, 22, 0.35);
   --error-text: #b42318;
   --scrollbar-thumb: #c8c0b5;
   --scrollbar-thumb-hover: #b3a99d;
+  --surface-hover: rgba(0, 0, 0, 0.04);
+  --surface-active: rgba(0, 0, 0, 0.08);
+  --shadow-sm: 0 0 0 0.5px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.1);
+  --shadow-lg:
+    0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.08),
+    0 8px 30px rgba(0, 0, 0, 0.14), 0 24px 60px rgba(0, 0, 0, 0.08);
+}
+
+/* macOS：窗口 vibrancy 需要透明链，对话列仍保持不透明 */
+:root[data-platform='darwin'],
+:root[data-platform='darwin'] body,
+:root[data-platform='darwin'] #app {
+  background: transparent;
+}
+
+:root[data-platform='darwin'] #app {
+  column-gap: 0;
+}
+
+:root[data-platform='darwin'] body:not(.sidebar-collapsed) #main {
+  border-left: 0.5px solid var(--border);
 }
 
 * {
@@ -153,6 +193,19 @@ select:hover {
   column-gap: 12px;
   height: 100vh;
   background: var(--desk);
+  transition: grid-template-columns var(--duration-normal) var(--ease-out);
+}
+
+body.sidebar-collapsed #app {
+  grid-template-columns: 0 minmax(0, 1fr);
+  column-gap: 0;
+}
+
+body.sidebar-collapsed #sidebar {
+  opacity: 0;
+  pointer-events: none;
+  padding: 0;
+  gap: 0;
 }
 
 /* ---------- 侧边栏 ---------- */
@@ -175,10 +228,32 @@ select:hover {
 
   display: flex;
   flex-direction: column;
-  background: var(--panel);
+  min-width: 0;
+  background: var(--material-sidebar);
   padding: 14px 12px;
   gap: 14px;
   overflow: hidden;
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.sidebar-titlebar {
+  display: none;
+}
+
+/* 交通灯嵌入侧栏顶部的 52px strip，不悬浮在按钮上 */
+:root[data-platform='darwin'] .sidebar-titlebar {
+  display: flex;
+  flex: none;
+  height: 52px;
+  margin: -14px -12px 0;
+  padding: 0 12px 0 78px;
+  -webkit-app-region: drag;
+}
+
+:root[data-platform='darwin'] body.sidebar-collapsed #topbar {
+  padding-left: 86px;
 }
 
 .primary-button {
@@ -427,12 +502,11 @@ select:hover {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  min-height: 58px;
+  min-height: 50px;
+  margin: 0 4px;
   padding: 8px 6px 8px 8px;
   border: 0;
-  border-left: 2px solid transparent;
-  border-bottom: 1px solid var(--sidebar-line);
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
 }
@@ -455,8 +529,7 @@ select:hover {
 
 .session-item.active,
 .session-item.active:hover {
-  background: var(--panel-2);
-  border-left-color: var(--accent);
+  background: var(--surface-active);
   color: var(--text);
 }
 
@@ -506,10 +579,12 @@ select:hover {
   z-index: 45;
   min-width: 150px;
   padding: 4px;
-  border: 1px solid var(--border);
+  border: 0.5px solid var(--border);
   border-radius: 8px;
-  background: var(--panel);
-  box-shadow: 0 12px 32px var(--shadow-color);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  box-shadow: var(--shadow-md);
 }
 
 .session-menu button {
@@ -858,10 +933,21 @@ select:hover {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  min-height: 52px;
+  padding: 0 18px;
+  border-bottom: 0.5px solid var(--border);
+  background: var(--material-toolbar);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  -webkit-app-region: drag;
   flex: none;
+}
+
+#topbar button,
+#topbar .permission-control,
+#topbar .session-turn,
+#topbar input {
+  -webkit-app-region: no-drag;
 }
 
 .topbar-left {
@@ -949,10 +1035,12 @@ select:hover {
   left: auto;
   width: 320px;
   padding: 6px;
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  border: 0.5px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px var(--shadow-color);
+  box-shadow: var(--shadow-md);
   z-index: 40;
 }
 
@@ -1025,13 +1113,14 @@ select:hover {
   flex: 1;
   overflow-y: auto;
   padding: 22px 0 8px;
+  background: var(--bg);
 }
 
 .msg {
   max-width: 900px;
   margin: 0 auto 22px;
   padding: 0 28px;
-  line-height: 1.65;
+  line-height: 1.55;
 }
 
 .msg.user {
@@ -1105,10 +1194,16 @@ select:hover {
 }
 
 .markdown h1 {
+  font-family: var(--font-display);
   font-size: 1.5em;
+  font-weight: 300;
+  letter-spacing: -0.02em;
 }
 .markdown h2 {
+  font-family: var(--font-display);
   font-size: 1.3em;
+  font-weight: 300;
+  letter-spacing: -0.01em;
 }
 .markdown h3 {
   font-size: 1.12em;
@@ -1649,13 +1744,16 @@ select:hover {
 
 .welcome h1 {
   color: var(--text);
-  font-size: 24px;
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: -0.02em;
   margin: 10px 0 6px;
 }
 
 .welcome p {
   font-size: 13.5px;
-  line-height: 1.7;
+  line-height: 1.6;
   margin: 0 auto;
   max-width: 460px;
 }
@@ -1681,10 +1779,12 @@ select:hover {
   align-items: center;
   gap: 6px;
   padding: 7px 9px;
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  border: 0.5px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px var(--shadow-color);
+  box-shadow: var(--shadow-md);
 }
 
 .find-bar input {
@@ -1729,6 +1829,7 @@ select:hover {
   width: 100%;
   margin: 0 auto;
   padding: 10px 28px 18px;
+  background: var(--bg);
 }
 
 #input {
@@ -1983,11 +2084,13 @@ select:hover {
 
 .modal-card {
   width: min(560px, calc(100vw - 80px));
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--material-modal);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  border: 0.5px solid var(--border);
   border-radius: 12px;
   padding: 20px 22px;
-  box-shadow: 0 18px 48px var(--shadow-color);
+  box-shadow: var(--shadow-lg);
 }
 
 .modal-card h3 {
@@ -2072,9 +2175,9 @@ select:hover {
   display: flex;
   overflow: hidden;
   background: var(--panel);
-  border: 1px solid var(--border);
+  border: 0.5px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 24px 60px var(--shadow-color);
+  box-shadow: var(--shadow-lg);
 }
 
 .settings-nav {
@@ -2176,11 +2279,6 @@ select:hover {
   color: var(--accent-ink);
 }
 
-.accent-swatches {
-  display: flex;
-  gap: 8px;
-}
-
 .theme-options {
   display: flex;
   gap: 6px;
@@ -2188,8 +2286,8 @@ select:hover {
 
 .theme-option {
   padding: 4px 12px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  border: 0.5px solid var(--border);
+  border-radius: 6px;
   background: var(--panel-2);
   color: var(--muted);
   font-size: 12px;
@@ -2197,7 +2295,6 @@ select:hover {
 
 .theme-option:hover {
   color: var(--text);
-  border-color: var(--border-strong);
 }
 
 .theme-option.active {
@@ -2802,24 +2899,6 @@ select:hover {
   flex: none;
 }
 
-.swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  padding: 0;
-}
-
-.swatch.active {
-  border-color: transparent;
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
-}
-
-.swatch-edge {
-  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.65);
-}
-
 /* 回收站 */
 
 .trash-section {
@@ -2904,10 +2983,12 @@ select:hover {
   left: 28px;
   right: 28px;
   bottom: calc(100% - 6px);
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  border: 0.5px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px var(--shadow-color);
+  box-shadow: var(--shadow-md);
   max-height: 240px;
   overflow-y: auto;
   z-index: 20;
@@ -3239,7 +3320,7 @@ select:hover {
 /* ---------- 审批卡片 ---------- */
 
 #main {
-  background: var(--panel);
+  background: var(--bg);
 }
 
 .ticket-sheet {
@@ -3906,6 +3987,54 @@ select:hover {
 [data-accent='white'] .markdown a {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* ---------- 材质面板出现动画 ---------- */
+
+@keyframes material-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.permission-menu:not([hidden]),
+.session-menu:not([hidden]),
+.slash-palette:not([hidden]),
+.find-bar:not([hidden]) {
+  animation: material-in var(--duration-fast) var(--ease-out);
+}
+
+.modal:not([hidden]) {
+  animation: scrim-in var(--duration-fast) var(--ease-out);
+}
+
+.modal:not([hidden]) .modal-card {
+  animation: material-in var(--duration-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .permission-menu:not([hidden]),
+  .session-menu:not([hidden]),
+  .slash-palette:not([hidden]),
+  .find-bar:not([hidden]),
+  .modal:not([hidden]),
+  .modal:not([hidden]) .modal-card {
+    animation: none;
+  }
 }
 
 /* 纯黑清爽主题：更宽松的行距与留白，表格只保留横向细线 */

@@ -12,6 +12,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   safeStorage,
   screen,
@@ -20,7 +21,7 @@ const {
 
 const { Store } = require('./store');
 const { SessionManager } = require('./session');
-const { normalizeTheme, THEME_BACKGROUNDS } = require('../renderer/theme.js');
+const { THEME_BACKGROUNDS } = require('../renderer/theme.js');
 const { resolveAccent } = require('../renderer/accent.js');
 const { ProviderStore, buildProviderEnv } = require('./provider-store');
 const {
@@ -117,9 +118,16 @@ const QUICK_SHORTCUT =
 const IDLE_CLOSE_MS = Number(process.env.CLAUDE_DESK_IDLE_MS) || 30 * 60 * 1000;
 const IDLE_CHECK_MS = Math.min(60_000, IDLE_CLOSE_MS);
 
+function windowTheme() {
+  if (store.get().theme === 'pure') return 'pure';
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+
 function createWindow() {
   const settings = store.get();
   const bounds = settings.windowBounds || {};
+  const isMac = process.platform === 'darwin';
+  const theme = windowTheme();
 
   mainWindow = new BrowserWindow({
     width: bounds.width || 1320,
@@ -129,7 +137,16 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     show: !IS_SMOKE,
-    backgroundColor: THEME_BACKGROUNDS[normalizeTheme(settings.theme)],
+    backgroundColor: isMac ? '#00000000' : THEME_BACKGROUNDS[theme],
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 18, y: 18 },
+          vibrancy: 'sidebar',
+          visualEffectState: 'active',
+          transparent: true,
+        }
+      : {}),
     title: 'ClaudeDesk',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: false,
@@ -285,8 +302,8 @@ function showMainWindow() {
 }
 
 function createQuickWindow() {
-  const theme = normalizeTheme(store.get().theme);
-  const accent = resolveAccent(store.get().accent, theme);
+  const theme = windowTheme();
+  const accent = resolveAccent('claude', theme);
   quickWindow = new BrowserWindow({
     width: 680,
     height: 154,
@@ -331,8 +348,8 @@ function showQuickWindow() {
   );
   quickWindow.show();
   quickWindow.focus();
-  const theme = normalizeTheme(store.get().theme);
-  const accent = resolveAccent(store.get().accent, theme);
+  const theme = windowTheme();
+  const accent = resolveAccent('claude', theme);
   quickWindow.webContents.send('quick:theme', {
     theme,
     color: accent.color,
@@ -1387,7 +1404,19 @@ function registerIpc() {
 
   ipcMain.handle(
     'app:save-settings',
-    safe(async (patch) => ({ ok: true, settings: store.merge(patch) }))
+    safe(async (patch) => {
+      const settings = store.merge(patch);
+      if (patch?.theme !== undefined) {
+        const theme = windowTheme();
+        if (process.platform !== 'darwin' && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setBackgroundColor(THEME_BACKGROUNDS[theme]);
+        }
+        if (quickWindow && !quickWindow.isDestroyed()) {
+          quickWindow.setBackgroundColor(THEME_BACKGROUNDS[theme]);
+        }
+      }
+      return { ok: true, settings };
+    })
   );
 
   ipcMain.handle(
