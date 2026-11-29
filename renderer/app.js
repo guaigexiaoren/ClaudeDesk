@@ -254,6 +254,18 @@ const state = {
     claudePreviewCache: new Map(),
     editing: null,
   },
+  trashSelected: new Set(),
+  trashDeleting: false,
+  schedule: {
+    schedules: [],
+    runs: [],
+    tab: 'plans',
+    runFilter: '',
+    editingId: '',
+    formVisible: false,
+    status: '',
+    loadSeq: 0,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -263,6 +275,7 @@ const els = {
   planReview: $('plan-review'),
   activityBar: $('activity-bar'),
   activityLabel: $('activity-label'),
+  activityHint: $('activity-hint'),
   activityTime: $('activity-time'),
   attachmentBar: $('attachment-bar'),
   attach: $('attach'),
@@ -272,17 +285,22 @@ const els = {
   errorBar: $('error-bar'),
   statusDot: $('status-dot'),
   sessionTitle: $('session-title'),
-  sessionTurnTime: $('session-turn-time'),
   sessionList: $('session-list'),
   sessionMenu: $('session-menu'),
   dirMenu: $('dir-menu'),
   sessionTimeTip: $('session-time-tip'),
   approvalDock: $('approval-dock'),
   addDirectory: $('add-directory'),
-  trashToggle: $('trash-toggle'),
-  trashArrow: $('trash-arrow'),
+  openTrash: $('open-trash'),
+  trashModal: $('trash-modal'),
   trashList: $('trash-list'),
-  trashCount: $('trash-count'),
+  trashEmpty: $('trash-empty'),
+  trashSelectAll: $('trash-select-all'),
+  trashRestoreSelected: $('trash-restore-selected'),
+  trashDeleteSelected: $('trash-delete-selected'),
+  trashClearAll: $('trash-clear-all'),
+  trashStatus: $('trash-status'),
+  trashClose: $('trash-close'),
   openLibrary: $('open-library'),
   libraryModal: $('library-modal'),
   libraryFileCount: $('library-file-count'),
@@ -302,6 +320,39 @@ const els = {
   librarySnippetPreview: $('library-snippet-preview'),
   libraryStatus: $('library-status'),
   libraryClose: $('library-close'),
+  openSchedule: $('open-schedule'),
+  scheduleModal: $('schedule-modal'),
+  schedulePlanCount: $('schedule-plan-count'),
+  scheduleRunCount: $('schedule-run-count'),
+  scheduleRunning: $('schedule-running'),
+  scheduleNew: $('schedule-new'),
+  scheduleList: $('schedule-list'),
+  scheduleEmpty: $('schedule-empty'),
+  scheduleRunFilter: $('schedule-run-filter'),
+  scheduleRunList: $('schedule-run-list'),
+  scheduleRunEmpty: $('schedule-run-empty'),
+  scheduleFormTitle: $('schedule-form-title'),
+  scheduleName: $('schedule-name'),
+  scheduleFreq: $('schedule-freq'),
+  scheduleOnceAt: $('schedule-once-at'),
+  scheduleDailyTime: $('schedule-daily-time'),
+  scheduleWeekday: $('schedule-weekday'),
+  scheduleWeeklyTime: $('schedule-weekly-time'),
+  scheduleInterval: $('schedule-interval'),
+  scheduleIntervalUnit: $('schedule-interval-unit'),
+  scheduleCron: $('schedule-cron'),
+  schedulePrompt: $('schedule-prompt'),
+  scheduleCwd: $('schedule-cwd'),
+  schedulePickCwd: $('schedule-pick-cwd'),
+  scheduleModel: $('schedule-model'),
+  schedulePermission: $('schedule-permission'),
+  scheduleEndAt: $('schedule-end-at'),
+  scheduleEnabled: $('schedule-enabled'),
+  scheduleFormError: $('schedule-form-error'),
+  scheduleFormCancel: $('schedule-form-cancel'),
+  scheduleFormSave: $('schedule-form-save'),
+  scheduleStatus: $('schedule-status'),
+  scheduleClose: $('schedule-close'),
   libraryClaudeCount: $('library-claude-count'),
   libraryClaudeSearch: $('library-claude-search'),
   libraryClaudeScan: $('library-claude-scan'),
@@ -612,7 +663,7 @@ function finalizeTurnActivity({ durationMs = 0, collapse = true } = {}) {
     return;
   }
   const parts = ['本轮工作'];
-  if (durationMs > 0) parts.push(`用时 ${formatElapsed(durationMs)}`);
+  if (durationMs > 0) parts.push(`用时 ${formatTotalTime(durationMs)}`);
   if (activity.tools > 0) parts.push(`${activity.tools} 次工具`);
   if (activity.thinking > 0) parts.push(`${activity.thinking} 段思考`);
   activity.summary.textContent = parts.join(' · ');
@@ -1351,7 +1402,7 @@ function attachToolResult(toolUseId, text, isError) {
 function appendStats(message) {
   closeToolGroup();
   const parts = [];
-  if (message.duration_ms) parts.push(`本轮 ${formatDuration(message.duration_ms)}`);
+  if (message.duration_ms) parts.push(`本轮 ${formatTotalTime(message.duration_ms)}`);
   if (typeof message.total_cost_usd === 'number') parts.push(`$${message.total_cost_usd.toFixed(4)}`);
   const usage = message.usage;
   if (usage && (usage.input_tokens || usage.output_tokens)) {
@@ -1608,15 +1659,17 @@ function handleResult(message) {
     showError(withContextLimitHint(message.errors.join(' ')));
   }
   state.stopNoticeShown = false;
+  const failed =
+    !interrupted &&
+    (message.is_error ||
+      (message.subtype !== 'success' && Array.isArray(message.errors) && message.errors.length > 0));
   finalizeTurnActivity({ durationMs: message.duration_ms || 0 });
   appendStats(message);
   scheduleTodayUsageRefresh();
   setRunning(false);
   finishActivity(
-    interrupted ? '已停止生成' : message.duration_ms
-      ? `已完成 · 本轮用时 ${formatDuration(message.duration_ms)}`
-      : '已完成',
-    interrupted ? 'stopped' : 'done'
+    interrupted ? '已停止生成' : failed ? '本轮出错' : '已完成',
+    interrupted ? 'stopped' : failed ? 'error' : 'done'
   );
 
   // 新会话的 transcript 可能稍晚才被 listSessions 看到，延迟重试刷新
@@ -1753,6 +1806,9 @@ function handleSessionState(key, payload) {
   if (payload.status === 'idle') {
     // 会话结束/报错时收尾，避免思考计时器一直跑
     flushThinking();
+    if (payload.durationMs) finishTurnTiming(key, payload.durationMs);
+    // 后台会话空闲后不要残留旧动作标签
+    if (key !== state.activeKey) state.activityByKey.delete(key);
     setRunning(false);
     if (state.sessionStatus.get(key) === 'working') setSessionStatus(key, 'done');
     if (state.activityLabel === '正在停止…') {
@@ -1812,6 +1868,8 @@ function handleSessionError(key, text) {
   markUnfinishedTools();
   setSessionStatus(key, null);
   state.sessionActive = false;
+  finishTurnTiming(key);
+  finalizeTurnActivity({ collapse: true });
   setRunning(false);
   finishActivity('任务出错', 'error');
   showError(withContextLimitHint(text));
@@ -1872,7 +1930,7 @@ function formatTotalTime(ms) {
 function beginTurnTiming(key, startedAt = performance.now()) {
   if (!key) return;
   state.turnTimingByKey.set(key, startTurn(startedAt));
-  if (key === state.activeKey) updateTurnTimeDisplay();
+  if (key === state.activeKey) updateActivityClock();
 }
 
 function pauseTurnTiming(key) {
@@ -1880,7 +1938,7 @@ function pauseTurnTiming(key) {
   if (timing && !timing.pausedAt) {
     state.turnTimingByKey.set(key, pauseTurn(timing, performance.now()));
   }
-  if (key === state.activeKey) updateTurnTimeDisplay();
+  if (key === state.activeKey) updateActivityClock();
 }
 
 function resumeTurnTiming(key) {
@@ -1888,7 +1946,7 @@ function resumeTurnTiming(key) {
   if (timing?.pausedAt) {
     state.turnTimingByKey.set(key, resumeTurn(timing, performance.now()));
   }
-  if (key === state.activeKey) updateTurnTimeDisplay();
+  if (key === state.activeKey) updateActivityClock();
 }
 
 function finishTurnTiming(key, durationMs) {
@@ -1899,21 +1957,21 @@ function finishTurnTiming(key, durationMs) {
     key,
     finishTurn(timing || startTurn(performance.now()), durationMs, performance.now())
   );
-  if (key === state.activeKey) updateTurnTimeDisplay();
+  if (key === state.activeKey) updateActivityClock();
 }
 
 function clearTurnTiming(key) {
   if (!key) return;
   state.turnTimingByKey.delete(key);
-  if (key === state.activeKey) updateTurnTimeDisplay();
+  if (key === state.activeKey) updateActivityClock();
 }
 
-/** 顶部只显示「本回合」用时，参考 Codex 的 Worked for；不跨回合累计。 */
-function updateTurnTimeDisplay() {
-  if (!els.sessionTurnTime) return;
+/** 状态行是唯一的整轮计时展示，来自可暂停的 turn timing。 */
+function updateActivityClock() {
   const key = state.activeKey;
   const timing = key ? state.turnTimingByKey.get(key) : null;
   const running = Boolean(key && state.running);
+  const paused = running && Boolean(timing?.pausedAt);
   let elapsed = 0;
   if (running) {
     elapsed = timing
@@ -1925,25 +1983,18 @@ function updateTurnTimeDisplay() {
     elapsed = timing.lastDurationMs;
   }
 
-  const visible = Boolean(key) && (elapsed > 0 || running);
-  els.sessionTurnTime.hidden = !visible;
-  if (!visible) {
-    els.sessionTurnTime.textContent = '';
-    els.sessionTurnTime.title = '';
-    els.sessionTurnTime.classList.remove('paused');
-    return;
+  els.activityBar.classList.toggle('paused', paused);
+  if (!els.activityBar.hidden) {
+    els.activityTime.textContent = elapsed > 0 ? formatTotalTime(elapsed) : '';
   }
-
-  const paused = running && Boolean(timing?.pausedAt);
-  els.sessionTurnTime.textContent = `⏱ 本轮 ${formatTotalTime(elapsed)}${
-    paused ? ' · 等待中' : ''
-  }`;
-  els.sessionTurnTime.classList.toggle('paused', paused);
-  els.sessionTurnTime.title = paused
-    ? '等待你确认权限/回答问题/审批计划，计时暂停'
-    : running
-      ? '从你发出这条消息开始计时，不跨回合累计'
-      : '本轮已完成，显示这一回合的总用时';
+  if (els.activityHint) {
+    // 有草稿时 Esc 先清空输入；空输入时才中断当前回合（对齐 Claude Code）
+    const hasDraft = Boolean(els.input.value.trim());
+    els.activityHint.hidden = !running || paused || state.awaitingUser;
+    if (!els.activityHint.hidden) {
+      els.activityHint.textContent = hasDraft ? 'Esc 清空输入' : 'Esc 停止';
+    }
+  }
 }
 
 async function loadLastTurn(sessionId, key, token) {
@@ -1956,7 +2007,7 @@ async function loadLastTurn(sessionId, key, token) {
     if (key === state.activeKey && state.running) return;
     state.turnTimingByKey.set(key, lastTurnTiming(duration));
     if (key === state.activeKey && (token == null || token === state.switchToken)) {
-      updateTurnTimeDisplay();
+      updateActivityClock();
     }
   } catch (error) {
     console.warn('读取上一回合用时失败:', error);
@@ -1966,7 +2017,6 @@ async function loadLastTurn(sessionId, key, token) {
 function updateActivityTime() {
   if (!state.activityStartedAt) return;
   const elapsed = performance.now() - state.activityStartedAt;
-  els.activityTime.textContent = formatElapsed(elapsed);
 
   let label = state.activityLabel;
   if (!state.awaitingUser) {
@@ -1991,7 +2041,7 @@ function updateActivityTime() {
     }
   }
   els.activityLabel.textContent = label;
-  updateTurnTimeDisplay();
+  updateActivityClock();
 }
 
 /** 显示当前正在做什么，并开始计时。 */
@@ -2025,14 +2075,13 @@ function finishActivity(label, kind = 'done') {
   els.activityBar.classList.add(kind);
   els.activityBar.hidden = false;
   els.activityLabel.textContent = label;
-  els.activityTime.textContent = '';
   if (state.activityHideTimer) clearTimeout(state.activityHideTimer);
   state.activityHideTimer = setTimeout(() => {
     state.activityHideTimer = null;
     els.activityBar.hidden = true;
     clearActivityState();
   }, ACTIVITY_HIDE_MS);
-  updateTurnTimeDisplay();
+  updateActivityClock();
 }
 
 function clearActivity() {
@@ -2047,10 +2096,12 @@ function clearActivity() {
   state.activityStartedAt = 0;
   state.activityLabel = '';
   els.activityBar.hidden = true;
+  els.activityBar.classList.remove('paused');
   clearActivityState();
   els.activityLabel.textContent = '';
   els.activityTime.textContent = '';
-  updateTurnTimeDisplay();
+  if (els.activityHint) els.activityHint.hidden = true;
+  updateActivityClock();
 }
 
 /** 把还没拿到结果的工具卡片标成已中断。 */
@@ -2070,6 +2121,7 @@ function handleUnexpectedEnd() {
   finalizeStream();
   clearInsertBadges();
   finishTurnTiming(state.activeKey);
+  finalizeTurnActivity({ collapse: true });
   finishActivity('本轮任务未完成', 'error');
   appendNotice('本轮任务未完成：会话已结束（没有收到完成结果）');
   markUnfinishedTools();
@@ -2199,7 +2251,7 @@ function setRunning(running) {
   els.stop.hidden = !running;
   els.send.disabled = false;
   renderComposerMode();
-  updateTurnTimeDisplay();
+  updateActivityClock();
 }
 
 function activePendingPlan() {
@@ -3044,56 +3096,166 @@ function moveGroupToTrash(group) {
   renderTrash();
 }
 
-function restoreFromTrash(sessionId) {
+function setTrashStatus(text, isError = false) {
+  els.trashStatus.textContent = text || '';
+  els.trashStatus.classList.toggle('error', Boolean(isError));
+}
+
+function updateTrashActions() {
+  const trash = state.settings.trash || [];
+  const selected = state.trashSelected.size;
+  els.trashSelectAll.disabled = trash.length === 0 || state.trashDeleting;
+  els.trashSelectAll.checked = trash.length > 0 && selected === trash.length;
+  els.trashSelectAll.indeterminate = selected > 0 && selected < trash.length;
+  els.trashRestoreSelected.disabled = selected === 0 || state.trashDeleting;
+  els.trashDeleteSelected.disabled = selected === 0 || state.trashDeleting;
+  els.trashClearAll.disabled = trash.length === 0 || state.trashDeleting;
+}
+
+async function restoreFromTrash(sessionId) {
   state.settings.trash = (state.settings.trash || []).filter((item) => item.sessionId !== sessionId);
-  window.desk.saveSettings({ trash: state.settings.trash });
-  refreshSessions(true);
+  state.trashSelected.delete(sessionId);
+  await window.desk.saveSettings({ trash: state.settings.trash });
+  renderTrash();
+  setTrashStatus('已恢复所选会话');
+  await refreshSessions(true);
+}
+
+async function restoreSelectedFromTrash() {
+  const sessions = state.settings.trash || [];
+  const ids = new Set(
+    sessions.filter((item) => state.trashSelected.has(item.sessionId)).map((item) => item.sessionId)
+  );
+  if (ids.size === 0) return;
+  state.settings.trash = sessions.filter((item) => !ids.has(item.sessionId));
+  state.trashSelected.clear();
+  await window.desk.saveSettings({ trash: state.settings.trash });
+  renderTrash();
+  setTrashStatus(`已恢复 ${ids.size} 个会话`);
+  await refreshSessions(true);
+}
+
+async function deleteTrashItems(items) {
+  if (items.length === 0 || state.trashDeleting) return;
+  state.trashDeleting = true;
+  updateTrashActions();
+  setTrashStatus(`正在彻底删除 ${items.length} 个会话…`);
+  const removed = new Set();
+  let failed = 0;
+  for (const item of items) {
+    await closeSessionBackend(item.sessionId);
+    let result = null;
+    try {
+      result = await window.desk.deleteSession({ sessionId: item.sessionId, dir: item.cwd });
+    } catch {
+      result = { ok: false };
+    }
+    if (result?.ok) removed.add(item.sessionId);
+    else failed += 1;
+  }
+  if (removed.size > 0) {
+    state.settings.trash = (state.settings.trash || []).filter(
+      (item) => !removed.has(item.sessionId)
+    );
+    await window.desk.saveSettings({ trash: state.settings.trash });
+  }
+  for (const id of removed) state.trashSelected.delete(id);
+  state.trashDeleting = false;
+  renderTrash();
+  await refreshSessions(true).catch(() => {});
+  setTrashStatus(
+    failed > 0
+      ? `已彻底删除 ${removed.size} 个，${failed} 个删除失败`
+      : `已彻底删除 ${removed.size} 个会话`,
+    failed > 0
+  );
 }
 
 async function deleteForever(item) {
   if (!window.confirm(`彻底删除「${item.title || '未命名会话'}」？此操作不可恢复。`)) return;
-  await closeSessionBackend(item.sessionId);
-  const result = await window.desk.deleteSession({ sessionId: item.sessionId, dir: item.cwd });
-  if (!result?.ok) {
-    showError(result?.error || '删除失败');
-    return;
-  }
-  restoreFromTrash(item.sessionId);
+  await deleteTrashItems([item]);
+}
+
+async function deleteSelectedFromTrash() {
+  const items = (state.settings.trash || []).filter((item) =>
+    state.trashSelected.has(item.sessionId)
+  );
+  if (items.length === 0) return;
+  if (!window.confirm(`彻底删除选中的 ${items.length} 个会话？此操作不可恢复。`)) return;
+  await deleteTrashItems(items);
+}
+
+async function clearAllTrash() {
+  const items = [...(state.settings.trash || [])];
+  if (items.length === 0) return;
+  if (!window.confirm(`彻底删除回收站中的 ${items.length} 个会话？此操作不可恢复。`)) return;
+  await deleteTrashItems(items);
 }
 
 function renderTrash() {
   const trash = state.settings.trash || [];
-  els.trashCount.textContent = String(trash.length);
+  state.trashSelected = new Set(
+    [...state.trashSelected].filter((id) => trash.some((item) => item.sessionId === id))
+  );
   els.trashList.innerHTML = '';
-
-  if (trash.length === 0) {
-    const hint = document.createElement('div');
-    hint.className = 'empty-hint';
-    hint.textContent = '回收站是空的';
-    els.trashList.appendChild(hint);
-    return;
-  }
+  els.trashEmpty.hidden = trash.length > 0;
 
   for (const item of trash) {
     const row = document.createElement('div');
-    row.className = 'trash-row';
+    row.className = 'trash-modal-row';
+    row.dataset.id = item.sessionId;
 
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = state.trashSelected.has(item.sessionId);
+    checkbox.dataset.trashId = item.sessionId;
+    checkbox.setAttribute('aria-label', `选择「${item.title || '未命名会话'}」`);
+
+    const main = document.createElement('div');
+    main.className = 'trash-modal-main';
     const title = document.createElement('span');
-    title.className = 'title';
+    title.className = 'trash-modal-title';
     title.textContent = item.title || '未命名会话';
     title.title = item.cwd || '';
+    const meta = document.createElement('span');
+    meta.className = 'trash-modal-meta';
+    meta.textContent = `${item.cwd || '未知目录'} · 移入 ${formatClock(item.trashedAt)}`;
+    main.append(title, meta);
 
+    const actions = document.createElement('div');
+    actions.className = 'trash-modal-actions';
     const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'ghost-button small-button';
     restore.textContent = '恢复';
-    restore.addEventListener('click', () => restoreFromTrash(item.sessionId));
-
+    restore.dataset.trashAction = 'restore';
     const remove = document.createElement('button');
-    remove.textContent = '删除';
-    remove.addEventListener('click', () => deleteForever(item));
+    remove.type = 'button';
+    remove.className = 'ghost-button small-button danger';
+    remove.textContent = '彻底删除';
+    remove.dataset.trashAction = 'delete';
+    actions.append(restore, remove);
 
-    row.append(title, restore, remove);
-    els.trashList.appendChild(row);
+    row.append(checkbox, main, actions);
+    els.trashList.append(row);
   }
+  updateTrashActions();
+}
+
+function openTrashModal() {
+  els.libraryModal.hidden = true;
+  els.scheduleModal.hidden = true;
+  els.settingsModal.hidden = true;
+  els.usageModal.hidden = true;
+  state.trashSelected.clear();
+  els.trashModal.hidden = false;
+  setTrashStatus('');
+  renderTrash();
+}
+
+function closeTrashModal() {
+  els.trashModal.hidden = true;
+  setTrashStatus('');
 }
 
 function historyToMarkdown(session, messages) {
@@ -4961,6 +5123,8 @@ async function refreshLibrary() {
 async function openLibraryModal() {
   els.usageModal.hidden = true;
   els.settingsModal.hidden = true;
+  els.scheduleModal.hidden = true;
+  els.trashModal.hidden = true;
   state.library.snippetEditor = null;
   state.library.editing = null;
   state.library.preview = null;
@@ -5019,6 +5183,372 @@ function closeLibraryModal({ force = false } = {}) {
   els.libraryModal.hidden = true;
   setLibraryStatus('');
   return true;
+}
+
+/* ---------------- 定时计划 ---------------- */
+
+const SCHEDULE_STATUS_TEXT = {
+  running: '运行中',
+  success: '成功',
+  error: '失败',
+  timeout: '超时',
+  skipped: '已跳过',
+  interrupted: '已中断',
+};
+
+function scheduleStatusText(status) {
+  return SCHEDULE_STATUS_TEXT[status] || status || '未知';
+}
+
+function scheduleEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setScheduleStatus(text, isError = false) {
+  state.schedule.status = text || '';
+  els.scheduleStatus.textContent = state.schedule.status;
+  els.scheduleStatus.classList.toggle('error', Boolean(isError));
+}
+
+function toScheduleInputTime(value) {
+  const ms = Number(value);
+  if (!ms || Number.isNaN(new Date(ms).getTime())) return '';
+  const date = new Date(ms);
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromScheduleInputTime(value) {
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function latestScheduleRun(scheduleId) {
+  return state.schedule.runs.find((run) => run.scheduleId === scheduleId) || null;
+}
+
+async function loadScheduleData() {
+  const seq = ++state.schedule.loadSeq;
+  const [list, runs] = await Promise.all([
+    window.desk.listSchedules(),
+    window.desk.getScheduleRuns({ limit: 200 }),
+  ]);
+  if (seq !== state.schedule.loadSeq) return;
+  if (!list?.ok) throw new Error(list?.error || '读取定时计划失败');
+  if (!runs?.ok) throw new Error(runs?.error || '读取运行记录失败');
+  state.schedule.schedules = list.schedules || [];
+  state.schedule.runs = runs.runs || [];
+  state.schedule.running = list.status?.current || null;
+  renderSchedule();
+}
+
+function renderSchedule() {
+  const tab = state.schedule.formVisible ? 'form' : state.schedule.tab;
+  for (const button of document.querySelectorAll('[data-schedule-tab]')) {
+    button.classList.toggle('active', button.dataset.scheduleTab === state.schedule.tab);
+  }
+  for (const panel of document.querySelectorAll('[data-schedule-panel]')) {
+    panel.hidden = panel.dataset.schedulePanel !== tab;
+  }
+  if (els.schedulePlanCount) {
+    els.schedulePlanCount.textContent = String(state.schedule.schedules.length);
+  }
+  if (els.scheduleRunCount) {
+    els.scheduleRunCount.textContent = String(state.schedule.runs.length);
+  }
+  if (els.scheduleRunning) {
+    const running = state.schedule.running;
+    els.scheduleRunning.hidden = !running;
+    els.scheduleRunning.textContent = running ? `正在运行：${running.scheduleName}` : '';
+  }
+  if (tab === 'plans') renderScheduleList();
+  else if (tab === 'runs') renderScheduleRuns();
+}
+
+function renderScheduleList() {
+  els.scheduleList.innerHTML = '';
+  const schedules = [...state.schedule.schedules].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    return (a.nextRunAt || Number.MAX_SAFE_INTEGER) - (b.nextRunAt || Number.MAX_SAFE_INTEGER);
+  });
+  els.scheduleEmpty.hidden = schedules.length > 0;
+
+  for (const schedule of schedules) {
+    const card = scheduleEl('article', 'schedule-card');
+    card.dataset.id = schedule.id;
+
+    const main = scheduleEl('div', 'schedule-card-main');
+    const head = scheduleEl('div', 'schedule-card-head');
+    head.append(
+      scheduleEl('h5', '', schedule.name),
+      scheduleEl('span', `schedule-badge ${schedule.enabled ? 'on' : 'off'}`,
+        schedule.enabled ? '已启用' : '已暂停')
+    );
+    if (schedule.permissionMode === 'bypassPermissions') {
+      head.append(scheduleEl('span', 'schedule-badge risk', '完全访问权限'));
+    }
+
+    const meta = scheduleEl('div', 'schedule-card-meta');
+    meta.append(scheduleEl('span', '', schedule.summary || schedule.type));
+    if (!schedule.enabled) meta.append(scheduleEl('span', '', '不会自动运行'));
+    else if (schedule.nextRunAt) meta.append(scheduleEl('span', '', `下次 ${formatClock(schedule.nextRunAt)}`));
+    else meta.append(scheduleEl('span', '', '没有下一次'));
+
+    const last = latestScheduleRun(schedule.id);
+    if (last) {
+      meta.append(
+        scheduleEl(
+          'span',
+          '',
+          `上次 ${scheduleStatusText(last.status)} · ${formatClock(last.finishedAt || last.startedAt)}`
+        )
+      );
+    }
+
+    const prompt = scheduleEl('p', 'schedule-card-prompt', schedule.prompt);
+    main.append(head, meta, prompt);
+
+    const actions = scheduleEl('div', 'schedule-card-actions');
+    const running = state.schedule.running?.scheduleId === schedule.id;
+    const runButton = scheduleEl('button', 'ghost-button small-button', running ? '运行中…' : '立即运行');
+    runButton.type = 'button';
+    runButton.dataset.scheduleAction = 'run';
+    runButton.disabled = Boolean(running) || Boolean(state.schedule.running);
+
+    const toggleButton = scheduleEl(
+      'button',
+      'ghost-button small-button',
+      schedule.enabled ? '暂停' : '开启'
+    );
+    toggleButton.type = 'button';
+    toggleButton.dataset.scheduleAction = 'toggle';
+
+    const editButton = scheduleEl('button', 'ghost-button small-button', '编辑');
+    editButton.type = 'button';
+    editButton.dataset.scheduleAction = 'edit';
+
+    const removeButton = scheduleEl('button', 'ghost-button small-button danger', '删除');
+    removeButton.type = 'button';
+    removeButton.dataset.scheduleAction = 'remove';
+
+    actions.append(runButton, toggleButton, editButton, removeButton);
+    card.append(main, actions);
+    els.scheduleList.append(card);
+  }
+}
+
+function renderScheduleRunFilter() {
+  const filter = state.schedule.runFilter || '';
+  els.scheduleRunFilter.innerHTML = '';
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = '全部计划';
+  els.scheduleRunFilter.append(all);
+  for (const schedule of state.schedule.schedules) {
+    const option = document.createElement('option');
+    option.value = schedule.id;
+    option.textContent = schedule.name;
+    els.scheduleRunFilter.append(option);
+  }
+  els.scheduleRunFilter.value = state.schedule.schedules.some((item) => item.id === filter)
+    ? filter
+    : '';
+  state.schedule.runFilter = els.scheduleRunFilter.value;
+}
+
+function renderScheduleRuns() {
+  renderScheduleRunFilter();
+  const filter = state.schedule.runFilter;
+  const runs = filter
+    ? state.schedule.runs.filter((run) => run.scheduleId === filter)
+    : state.schedule.runs;
+  els.scheduleRunList.innerHTML = '';
+  els.scheduleRunEmpty.hidden = runs.length > 0;
+
+  for (const run of runs) {
+    const row = scheduleEl('div', 'schedule-run');
+    row.append(
+      scheduleEl(
+        'span',
+        `schedule-run-status ${run.status}`,
+        scheduleStatusText(run.status)
+      )
+    );
+    const body = scheduleEl('div', 'schedule-run-body');
+    const head = scheduleEl('div', 'schedule-run-head');
+    head.append(
+      scheduleEl('strong', '', run.scheduleName || '未命名计划'),
+      scheduleEl(
+        'span',
+        'schedule-run-time',
+        `${formatClock(run.startedAt)}${
+          run.durationMs > 0 ? ` · 用时 ${formatTotalTime(run.durationMs)}` : ''
+        }`
+      )
+    );
+    body.append(head);
+    if (run.summary) body.append(scheduleEl('p', 'schedule-run-summary', run.summary));
+    if (run.error) body.append(scheduleEl('p', 'schedule-run-error', run.error));
+    if (Array.isArray(run.notes) && run.notes.length > 0) {
+      body.append(scheduleEl('p', 'schedule-run-notes', run.notes.join('；')));
+    }
+    row.append(body);
+    els.scheduleRunList.append(row);
+  }
+}
+
+async function openScheduleModal({ tab = 'plans', scheduleId = '' } = {}) {
+  els.libraryModal.hidden = true;
+  els.settingsModal.hidden = true;
+  els.usageModal.hidden = true;
+  els.trashModal.hidden = true;
+  state.schedule.tab = tab === 'runs' ? 'runs' : 'plans';
+  state.schedule.formVisible = false;
+  state.schedule.editingId = '';
+  state.schedule.runFilter = scheduleId || state.schedule.runFilter || '';
+  els.scheduleModal.hidden = false;
+  setScheduleStatus('');
+  renderSchedule();
+  try {
+    await loadScheduleData();
+  } catch (error) {
+    setScheduleStatus(error?.message || '读取定时计划失败', true);
+  }
+}
+
+function closeScheduleModal() {
+  state.schedule.loadSeq += 1;
+  state.schedule.formVisible = false;
+  state.schedule.editingId = '';
+  els.scheduleModal.hidden = true;
+  setScheduleStatus('');
+}
+
+function syncScheduleFreqFields() {
+  const type = els.scheduleFreq.value;
+  for (const field of document.querySelectorAll('[data-schedule-freq]')) {
+    field.hidden = field.dataset.scheduleFreq !== type;
+  }
+}
+
+function openScheduleForm(schedule = null) {
+  state.schedule.editingId = schedule?.id || '';
+  state.schedule.formVisible = true;
+  state.schedule.tab = 'plans';
+  els.scheduleFormTitle.textContent = schedule ? '编辑计划' : '新建计划';
+  els.scheduleName.value = schedule?.name || '';
+  els.schedulePrompt.value = schedule?.prompt || '';
+  els.scheduleFreq.value = schedule?.type || 'daily';
+  els.scheduleOnceAt.value = schedule?.runAt ? toScheduleInputTime(schedule.runAt) : '';
+  els.scheduleDailyTime.value = schedule?.time || '09:00';
+  els.scheduleWeekday.value = String(schedule?.weekday ?? 1);
+  els.scheduleWeeklyTime.value = schedule?.time || '09:00';
+  const minutes = Number(schedule?.intervalMinutes) || 60;
+  const useHours = minutes % 60 === 0;
+  els.scheduleInterval.value = String(useHours ? minutes / 60 : minutes);
+  els.scheduleIntervalUnit.value = useHours ? 'hours' : 'minutes';
+  els.scheduleCron.value = schedule?.cron || '';
+  els.scheduleCwd.value = schedule?.cwd || '';
+  els.scheduleModel.value =
+    schedule?.model && schedule.model !== 'default' ? schedule.model : '';
+  els.schedulePermission.value = schedule?.permissionMode || 'auto';
+  els.scheduleEndAt.value = schedule?.endAt ? toScheduleInputTime(schedule.endAt) : '';
+  els.scheduleEnabled.checked = schedule ? Boolean(schedule.enabled) : true;
+  setFormError(els.scheduleFormError, '');
+  syncScheduleFreqFields();
+  renderSchedule();
+  els.scheduleName.focus();
+}
+
+async function saveScheduleForm() {
+  setFormError(els.scheduleFormError, '');
+  const type = els.scheduleFreq.value;
+  const intervalValue = Number(els.scheduleInterval.value);
+  const payload = {
+    id: state.schedule.editingId || undefined,
+    name: els.scheduleName.value.trim(),
+    prompt: els.schedulePrompt.value.trim(),
+    type,
+    cwd: els.scheduleCwd.value.trim(),
+    model: els.scheduleModel.value.trim(),
+    permissionMode: els.schedulePermission.value,
+    enabled: els.scheduleEnabled.checked,
+    endAt: fromScheduleInputTime(els.scheduleEndAt.value),
+  };
+  if (type === 'once') {
+    payload.runAt = fromScheduleInputTime(els.scheduleOnceAt.value);
+  } else if (type === 'daily') {
+    payload.time = els.scheduleDailyTime.value;
+  } else if (type === 'weekly') {
+    payload.weekday = Number(els.scheduleWeekday.value);
+    payload.time = els.scheduleWeeklyTime.value;
+  } else if (type === 'interval') {
+    const factor = els.scheduleIntervalUnit.value === 'hours' ? 60 : 1;
+    payload.intervalMinutes = Math.round(intervalValue * factor);
+  } else if (type === 'cron') {
+    payload.cron = els.scheduleCron.value.trim();
+  }
+
+  try {
+    const result = await window.desk.saveSchedule(payload);
+    if (!result?.ok) throw new Error(result?.error || '保存计划失败');
+    state.schedule.formVisible = false;
+    state.schedule.editingId = '';
+    state.schedule.tab = 'plans';
+    setScheduleStatus('计划已保存');
+    await loadScheduleData();
+  } catch (error) {
+    setFormError(els.scheduleFormError, error?.message || '保存计划失败');
+  }
+}
+
+async function handleScheduleListClick(event) {
+  const button = event.target.closest('button[data-schedule-action]');
+  if (!button) return;
+  const card = button.closest('.schedule-card');
+  const schedule = state.schedule.schedules.find((item) => item.id === card?.dataset.id);
+  if (!schedule) return;
+  const action = button.dataset.scheduleAction;
+
+  try {
+    if (action === 'edit') {
+      openScheduleForm(schedule);
+      return;
+    }
+    if (action === 'remove') {
+      if (!window.confirm(`删除计划「${schedule.name}」及其运行记录？`)) return;
+      const result = await window.desk.removeSchedule(schedule.id);
+      if (!result?.ok) throw new Error(result?.error || '删除失败');
+      setScheduleStatus('计划已删除');
+      await loadScheduleData();
+      return;
+    }
+    if (action === 'toggle') {
+      const result = await window.desk.toggleSchedule(schedule.id, !schedule.enabled);
+      if (!result?.ok) throw new Error(result?.error || '操作失败');
+      if (!schedule.enabled && !result.schedule?.enabled) {
+        setScheduleStatus('该计划已没有下一次运行时间，请编辑后再启用', true);
+      } else {
+        setScheduleStatus(result.schedule?.enabled ? '计划已启用' : '计划已暂停');
+      }
+      await loadScheduleData();
+      return;
+    }
+    if (action === 'run') {
+      button.disabled = true;
+      button.textContent = '启动中…';
+      const result = await window.desk.runScheduleNow(schedule.id);
+      if (!result?.ok) throw new Error(result?.error || '启动失败');
+      setScheduleStatus('已开始运行');
+      await loadScheduleData();
+    }
+  } catch (error) {
+    setScheduleStatus(error?.message || '操作失败', true);
+    await loadScheduleData().catch(() => {});
+  }
 }
 
 /* ---------------- MCP 新增/删除 ---------------- */
@@ -7747,31 +8277,45 @@ async function stopCurrent() {
   state.stopSeq += 1;
   state.interruptRequested = true;
   clearPrompts(key);
-  finishTurnTiming(key);
+  if (els.stop) els.stop.disabled = true;
+  setActivity('正在停止…');
 
-  // 立即给用户“已停止”的反馈，然后直接结束这个 CLI 进程；
-  // 下一条消息会通过 resume 重新拉起会话。
-  setRunning(false);
-  state.startedKeys.delete(key);
-  state.sessionActive = false;
-  setSessionStatus(key, null);
-  finishActivity('已停止生成', 'stopped');
+  // 优先中断当前回合，保留 CLI 进程和已完成进度；下一条消息直接续用。
+  let result = null;
+  try {
+    result = await Promise.race([
+      window.desk.interrupt({ key }),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, timeout: true }), 2000)),
+    ]);
+  } catch {
+    result = { ok: false };
+  }
+
+  finishTurnTiming(key);
+  finalizeTurnActivity({ collapse: true });
+  if (key === state.activeKey) {
+    setRunning(false);
+    finishActivity('已停止生成', 'stopped');
+  }
   if (!state.stopNoticeShown) {
     appendNotice('已停止生成');
     state.stopNoticeShown = true;
   }
 
-  try {
-    await window.desk.closeSession({ key });
-  } catch {
-    /* 会话可能已经结束，忽略 */
-  } finally {
-    if (state.stoppingKey === key) state.stoppingKey = null;
-    if (state.activeKey === key) {
-      setRunning(false);
-      state.sessionActive = false;
+  if (!result?.ok) {
+    // 中断不可用或超时：回退到关闭 CLI，下一条消息通过 resume 重新拉起。
+    try {
+      await window.desk.closeSession({ key });
+    } catch {
+      /* 会话可能已经结束，忽略 */
     }
+    state.startedKeys.delete(key);
+    state.sessionActive = false;
+    setSessionStatus(key, null);
   }
+
+  if (state.stoppingKey === key) state.stoppingKey = null;
+  if (els.stop) els.stop.disabled = false;
 }
 
 async function pickDirectoryAndOpen() {
@@ -7963,12 +8507,71 @@ async function init() {
   els.findNext.addEventListener('click', () => runFind(true, true));
   els.findPrev.addEventListener('click', () => runFind(false, true));
   els.findClose.addEventListener('click', closeFindBar);
-  els.trashToggle.addEventListener('click', () => {
-    els.trashList.hidden = !els.trashList.hidden;
-    els.trashArrow.textContent = els.trashList.hidden ? '▸' : '▾';
+  els.openTrash.addEventListener('click', openTrashModal);
+  els.trashClose.addEventListener('click', closeTrashModal);
+  els.trashModal.addEventListener('click', (event) => {
+    if (event.target === els.trashModal) closeTrashModal();
   });
+  els.trashSelectAll.addEventListener('change', () => {
+    const trash = state.settings.trash || [];
+    if (els.trashSelectAll.checked) {
+      for (const item of trash) state.trashSelected.add(item.sessionId);
+    } else {
+      state.trashSelected.clear();
+    }
+    renderTrash();
+  });
+  els.trashList.addEventListener('change', (event) => {
+    const checkbox = event.target.closest('input[data-trash-id]');
+    if (!checkbox) return;
+    if (checkbox.checked) state.trashSelected.add(checkbox.dataset.trashId);
+    else state.trashSelected.delete(checkbox.dataset.trashId);
+    updateTrashActions();
+  });
+  els.trashList.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-trash-action]');
+    if (!button) return;
+    const item = (state.settings.trash || []).find(
+      (entry) => entry.sessionId === button.closest('.trash-modal-row')?.dataset.id
+    );
+    if (!item) return;
+    if (button.dataset.trashAction === 'restore') restoreFromTrash(item.sessionId);
+    else if (button.dataset.trashAction === 'delete') deleteForever(item);
+  });
+  els.trashRestoreSelected.addEventListener('click', restoreSelectedFromTrash);
+  els.trashDeleteSelected.addEventListener('click', deleteSelectedFromTrash);
+  els.trashClearAll.addEventListener('click', clearAllTrash);
 
   els.openLibrary.addEventListener('click', openLibraryModal);
+  els.openSchedule.addEventListener('click', () => openScheduleModal());
+  els.scheduleClose.addEventListener('click', closeScheduleModal);
+  els.scheduleModal.addEventListener('click', (event) => {
+    if (event.target === els.scheduleModal) closeScheduleModal();
+  });
+  for (const tab of document.querySelectorAll('[data-schedule-tab]')) {
+    tab.addEventListener('click', () => {
+      state.schedule.tab = tab.dataset.scheduleTab;
+      state.schedule.formVisible = false;
+      renderSchedule();
+    });
+  }
+  els.scheduleNew.addEventListener('click', () => openScheduleForm());
+  els.scheduleList.addEventListener('click', handleScheduleListClick);
+  els.scheduleFreq.addEventListener('change', syncScheduleFreqFields);
+  els.schedulePickCwd.addEventListener('click', async () => {
+    const picked = await window.desk.pickDirectory();
+    if (picked?.ok && picked.path) els.scheduleCwd.value = picked.path;
+  });
+  els.scheduleFormCancel.addEventListener('click', () => {
+    state.schedule.formVisible = false;
+    state.schedule.editingId = '';
+    renderSchedule();
+  });
+  els.scheduleFormSave.addEventListener('click', saveScheduleForm);
+  els.scheduleRunFilter.addEventListener('change', () => {
+    state.schedule.runFilter = els.scheduleRunFilter.value;
+    renderScheduleRuns();
+  });
   els.libraryClose.addEventListener('click', () => closeLibraryModal());
   els.libraryModal.addEventListener('click', (event) => {
     if (event.target === els.libraryModal) closeLibraryModal();
@@ -8006,6 +8609,7 @@ async function init() {
   els.input.addEventListener('input', () => {
     autosize();
     updateSlashPalette();
+    updateActivityClock();
   });
   els.attach.addEventListener('click', pickAttachments);
   els.input.addEventListener('paste', (event) => {
@@ -8070,6 +8674,14 @@ async function init() {
       return;
     }
     if (event.key !== 'Escape') return;
+    if (!els.trashModal.hidden) {
+      closeTrashModal();
+      return;
+    }
+    if (!els.scheduleModal.hidden) {
+      closeScheduleModal();
+      return;
+    }
     if (!els.libraryModal.hidden) {
       closeLibraryModal();
       return;
@@ -8101,7 +8713,15 @@ async function init() {
       // 等待计划审批时不要用 Esc 误拒，也不要误停当前回合
       return;
     } else if (state.running) {
-      stopCurrent();
+      // 对齐 Claude Code：有草稿时 Esc 只清空输入，空输入时才中断本轮。
+      if (els.input.value.trim()) {
+        els.input.value = '';
+        autosize();
+        updateSlashPalette();
+        updateActivityClock();
+      } else {
+        stopCurrent();
+      }
     }
   });
 
@@ -8145,6 +8765,7 @@ async function init() {
     if (event.target === els.usageModal) closeUsageModal();
   });
   $('open-settings').addEventListener('click', () => {
+    els.trashModal.hidden = true;
     els.settingsModal.hidden = false;
     switchSettingsTab(state.settingsTab || 'general');
     refreshProviders();
@@ -8264,6 +8885,26 @@ async function init() {
       if (!hasPendingPlan(key) && !state.awaitingUser) clearActivity();
     }
     setSessionStatus(key, null);
+  });
+  window.desk.onScheduleChanged(({ schedules, status } = {}) => {
+    state.schedule.schedules = Array.isArray(schedules) ? schedules : [];
+    state.schedule.running = status?.current || null;
+    if (!els.scheduleModal.hidden) loadScheduleData().catch(() => {});
+  });
+  window.desk.onScheduleRunFinished(({ run } = {}) => {
+    if (!run) return;
+    appendNotice(`定时计划「${run.scheduleName || '未命名计划'}」${scheduleStatusText(run.status)}`);
+    refreshSessions(true).catch(() => {});
+    if (!els.scheduleModal.hidden) {
+      setScheduleStatus(
+        `「${run.scheduleName || '未命名计划'}」${scheduleStatusText(run.status)}`,
+        run.status === 'error' || run.status === 'timeout'
+      );
+      loadScheduleData().catch(() => {});
+    }
+  });
+  window.desk.onScheduleOpenRuns(({ scheduleId } = {}) => {
+    openScheduleModal({ tab: 'runs', scheduleId: scheduleId || '' });
   });
   window.desk.onNewSession(newSession);
   window.desk.onPickDirectory(async () => {

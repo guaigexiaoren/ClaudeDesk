@@ -64,10 +64,8 @@
         </div>
 
         <div class="sidebar-footer">
-          <div id="trash-list" class="session-list trash-list" hidden></div>
           <div class="foot-line">
-            <button id="trash-toggle" class="foot-button trash-toggle">
-              <span id="trash-arrow" class="trash-arrow">▸</span>
+            <button id="open-trash" class="foot-button" title="回收站">
               <svg
                 viewBox="0 0 16 16"
                 fill="none"
@@ -80,7 +78,6 @@
                 <path d="M3 5h10M6 5V3.8h4V5M4.4 5l.6 8h6l.6-8M6.8 7.5v3M9.2 7.5v3"></path>
               </svg>
               <span class="trash-label">回收站</span>
-              <span id="trash-count" class="trash-count">0</span>
             </button>
             <button id="open-library" class="foot-button" title="资料库">
               <svg
@@ -96,6 +93,21 @@
                 <path d="M13 3.1H9.9c-.9 0-1.6.7-1.6 1.6v8.2c0-.7.6-1.2 1.3-1.2H13z"></path>
               </svg>
               <span>资料库</span>
+            </button>
+            <button id="open-schedule" class="foot-button" title="定时计划">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="5.6"></circle>
+                <path d="M8 4.8V8l2.2 1.4"></path>
+              </svg>
+              <span>定时计划</span>
             </button>
             <button id="open-settings" class="foot-button" title="设置">
               <svg
@@ -147,7 +159,6 @@
             <span id="session-title">新会话</span>
           </div>
           <div class="topbar-right">
-            <span id="session-turn-time" class="session-turn" hidden></span>
             <div class="control permission-control">
               <button id="permission-button" class="permission-button" title="权限模式">
                 <span id="permission-label">请求批准</span>
@@ -217,6 +228,7 @@
           <div id="activity-bar" class="activity-bar" hidden>
             <span class="activity-dot"></span>
             <span id="activity-label" class="activity-label"></span>
+            <span id="activity-hint" class="activity-hint" hidden></span>
             <span id="activity-time" class="activity-time"></span>
           </div>
           <div id="error-bar" class="error-bar" hidden></div>
@@ -251,8 +263,8 @@
                 <button
                   id="stop"
                   class="composer-icon-button stop-button"
-                  title="停止生成"
-                  aria-label="停止生成"
+                  title="停止生成（Esc）"
+                  aria-label="停止生成（Esc）"
                   hidden
                 >
                   <svg
@@ -794,6 +806,227 @@
           <div class="settings-footer">
             <span id="library-status" class="library-status" aria-live="polite"></span>
             <button id="library-close" class="primary-button" type="button">关闭</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div id="trash-modal" class="modal" hidden>
+      <div class="settings-shell trash-shell">
+        <section class="settings-content">
+          <header class="library-head">
+            <div class="library-heading">
+              <h4>回收站</h4>
+              <p>移入回收站的会话仍保留在本机，可恢复或彻底删除</p>
+            </div>
+            <div class="library-head-actions trash-head-actions">
+              <label class="checkbox-row">
+                <input id="trash-select-all" type="checkbox" />
+                <span>全选</span>
+              </label>
+              <button id="trash-restore-selected" class="ghost-button small-button" type="button">
+                恢复所选
+              </button>
+              <button id="trash-delete-selected" class="ghost-button small-button danger" type="button">
+                清空所选
+              </button>
+              <button id="trash-clear-all" class="ghost-button small-button danger" type="button">
+                全部清空
+              </button>
+            </div>
+          </header>
+          <div class="trash-body">
+            <div id="trash-list" class="trash-modal-list"></div>
+            <div id="trash-empty" class="empty-hint" hidden>回收站是空的</div>
+          </div>
+          <div class="settings-footer">
+            <span id="trash-status" class="library-status" aria-live="polite"></span>
+            <button id="trash-close" class="primary-button" type="button">关闭</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div id="schedule-modal" class="modal" hidden>
+      <div class="settings-shell schedule-shell">
+        <aside class="settings-nav schedule-nav">
+          <h3>定时计划</h3>
+          <button class="settings-tab active" data-schedule-tab="plans" type="button">
+            <span>计划</span>
+            <span id="schedule-plan-count" class="library-nav-count">0</span>
+          </button>
+          <button class="settings-tab" data-schedule-tab="runs" type="button">
+            <span>运行记录</span>
+            <span id="schedule-run-count" class="library-nav-count">0</span>
+          </button>
+          <p class="schedule-nav-note">只在本机 ClaudeDesk 运行时执行；关机或退出期间错过的周期不会补跑。</p>
+          <p id="schedule-running" class="schedule-running" hidden></p>
+        </aside>
+        <section class="settings-content">
+          <div class="schedule-panels">
+            <div class="schedule-panel" data-schedule-panel="plans">
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4>定时计划</h4>
+                  <p>按计划自动发起一轮 Claude 对话</p>
+                </div>
+                <div class="library-head-actions">
+                  <button id="schedule-new" class="primary-button small-button" type="button">
+                    新建计划
+                  </button>
+                </div>
+              </header>
+              <div class="schedule-body">
+                <div id="schedule-list" class="schedule-list"></div>
+                <div id="schedule-empty" class="empty-hint" hidden>
+                  还没有定时计划。点击「新建计划」创建。
+                </div>
+              </div>
+            </div>
+
+            <div class="schedule-panel" data-schedule-panel="runs" hidden>
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4>运行记录</h4>
+                  <p>最近 200 条，按开始时间倒序</p>
+                </div>
+                <div class="library-head-actions">
+                  <select id="schedule-run-filter" class="form-select" aria-label="筛选计划">
+                    <option value="">全部计划</option>
+                  </select>
+                </div>
+              </header>
+              <div class="schedule-body">
+                <div id="schedule-run-list" class="schedule-run-list"></div>
+                <div id="schedule-run-empty" class="empty-hint" hidden>还没有运行记录。</div>
+              </div>
+            </div>
+
+            <div class="schedule-panel" data-schedule-panel="form" hidden>
+              <header class="library-head">
+                <div class="library-heading">
+                  <h4 id="schedule-form-title">新建计划</h4>
+                  <p>到期后自动执行下方提示词</p>
+                </div>
+              </header>
+              <div class="schedule-form-body">
+                <div class="form-grid">
+                  <label>
+                    <span>名称</span>
+                    <input id="schedule-name" type="text" maxlength="80" placeholder="例如：每日早报" />
+                  </label>
+                  <label>
+                    <span>运行频率</span>
+                    <select id="schedule-freq" class="form-select">
+                      <option value="once">一次</option>
+                      <option value="daily">每天</option>
+                      <option value="weekly">每周</option>
+                      <option value="interval">间隔</option>
+                      <option value="cron">自定义 cron</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label data-schedule-freq="once">
+                    <span>运行时间</span>
+                    <input id="schedule-once-at" type="datetime-local" />
+                  </label>
+                  <label data-schedule-freq="daily">
+                    <span>每天时间</span>
+                    <input id="schedule-daily-time" type="time" value="09:00" />
+                  </label>
+                  <label data-schedule-freq="weekly">
+                    <span>星期</span>
+                    <select id="schedule-weekday" class="form-select">
+                      <option value="1">周一</option>
+                      <option value="2">周二</option>
+                      <option value="3">周三</option>
+                      <option value="4">周四</option>
+                      <option value="5">周五</option>
+                      <option value="6">周六</option>
+                      <option value="0">周日</option>
+                    </select>
+                  </label>
+                  <label data-schedule-freq="weekly">
+                    <span>每周时间</span>
+                    <input id="schedule-weekly-time" type="time" value="09:00" />
+                  </label>
+                  <label data-schedule-freq="interval">
+                    <span>间隔</span>
+                    <div class="schedule-inline">
+                      <input id="schedule-interval" type="number" min="1" max="10080" value="60" />
+                      <select id="schedule-interval-unit" class="form-select">
+                        <option value="minutes">分钟</option>
+                        <option value="hours">小时</option>
+                      </select>
+                    </div>
+                  </label>
+                  <label data-schedule-freq="cron">
+                    <span>cron（分 时 日 月 周，本地时区）</span>
+                    <input
+                      id="schedule-cron"
+                      type="text"
+                      spellcheck="false"
+                      placeholder="0 9 * * 1-5"
+                    />
+                  </label>
+                </div>
+                <label class="form-block">
+                  <span>提示词</span>
+                  <textarea
+                    id="schedule-prompt"
+                    rows="6"
+                    placeholder="到期后发给 Claude 的完整指令，例如：检查项目依赖更新并汇总结果。"
+                  ></textarea>
+                </label>
+                <div class="form-grid">
+                  <label>
+                    <span>工作目录（留空使用全局）</span>
+                    <div class="schedule-inline">
+                      <input id="schedule-cwd" type="text" spellcheck="false" placeholder="默认目录" />
+                      <button id="schedule-pick-cwd" class="ghost-button small-button" type="button">
+                        选择
+                      </button>
+                    </div>
+                  </label>
+                  <label>
+                    <span>模型（留空跟随全局）</span>
+                    <input id="schedule-model" type="text" spellcheck="false" placeholder="default" />
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label>
+                    <span>权限模式</span>
+                    <select id="schedule-permission" class="form-select">
+                      <option value="auto">替我审批（无人值守自动拒绝）</option>
+                      <option value="default">请求审批（无人值守自动拒绝）</option>
+                      <option value="plan">计划模式</option>
+                      <option value="bypassPermissions">完全访问权限（有风险）</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>结束日期（可选）</span>
+                    <input id="schedule-end-at" type="datetime-local" />
+                  </label>
+                </div>
+                <label class="checkbox-row">
+                  <input id="schedule-enabled" type="checkbox" checked />
+                  <span>启用计划</span>
+                </label>
+                <p class="panel-hint">
+                  运行期间如果出现权限确认、提问或计划审批，会自动拒绝/跳过并把原因写入运行记录；选择「完全访问权限」时不会询问。
+                </p>
+                <div id="schedule-form-error" class="form-error" hidden></div>
+                <div class="schedule-form-actions">
+                  <button id="schedule-form-cancel" class="ghost-button" type="button">取消</button>
+                  <button id="schedule-form-save" class="primary-button" type="button">保存计划</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="settings-footer">
+            <span id="schedule-status" class="library-status" aria-live="polite"></span>
+            <button id="schedule-close" class="primary-button" type="button">关闭</button>
           </div>
         </section>
       </div>

@@ -353,6 +353,13 @@ class SessionManager extends EventEmitter {
     return { ok: true };
   }
 
+  async interrupt() {
+    if (!this.query) return { ok: false };
+    this._settlePending('用户停止了当前回合。');
+    await this.query.interrupt();
+    return { ok: true };
+  }
+
   async setPermissionMode(mode) {
     if (!this.query) throw new Error('会话尚未启动');
     const next = mode || 'default';

@@ -169,3 +169,34 @@ test('切换权限模式失败时保留旧模式', async () => {
   await assert.rejects(() => session.setPermissionMode('default'), /切换失败/);
   assert.equal(session.permissionMode, 'plan');
 });
+
+test('interrupt 会拒绝挂起的权限并中断查询', async () => {
+  const session = new SessionManager();
+  let request = null;
+  session.on('permission', (payload) => {
+    request = payload;
+  });
+  const pending = session._askPermission('Bash', { command: 'echo 1' }, {});
+  assert.ok(request);
+
+  let interrupted = false;
+  session.query = {
+    interrupt: async () => {
+      interrupted = true;
+    },
+  };
+
+  const result = await session.interrupt();
+  assert.equal(result.ok, true);
+  assert.equal(interrupted, true);
+
+  const settled = await pending;
+  assert.equal(settled.behavior, 'deny');
+  assert.match(settled.message, /停止/);
+});
+
+test('没有活动查询时 interrupt 返回 false', async () => {
+  const session = new SessionManager();
+  const result = await session.interrupt();
+  assert.equal(result.ok, false);
+});

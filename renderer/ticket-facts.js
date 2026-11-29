@@ -125,7 +125,7 @@ function ticketTitle(ticket = {}) {
   }
   const pattern = typeof input.pattern === 'string' ? input.pattern.trim() : '';
   if (pattern) return `${ticket.toolName || '工具'} · ${clipTitle(pattern)}`;
-  return ticket.title || `Claude 想要执行 ${ticket.toolName || '工具'}`;
+  return clipTitle(ticket.title || `Claude 想要执行 ${ticket.toolName || '工具'}`);
 }
 
 function buildPermissionTicket({ key, request, cwd, sessionTitle } = {}) {

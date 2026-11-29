@@ -14,6 +14,7 @@ const {
   nativeImage,
   nativeTheme,
   net,
+  Notification,
   safeStorage,
   screen,
   shell,
@@ -27,6 +28,8 @@ const {
   PREVIEW_TEXT_BYTES,
 } = require('./library-store');
 const { SessionManager } = require('./session');
+const { ScheduleStore } = require('./schedule-store');
+const { ScheduleManager } = require('./schedule-manager');
 const { THEME_BACKGROUNDS } = require('../renderer/theme.js');
 const { resolveAccent } = require('../renderer/accent.js');
 const { ProviderStore, buildProviderEnv } = require('./provider-store');
@@ -112,6 +115,8 @@ let store = null;
 let providerStore = null;
 let pricingStore = null;
 let libraryStore = null;
+let scheduleStore = null;
+let scheduleManager = null;
 let usageFile = '';
 // 多个对话可以同时运行：key 由渲染进程生成，每个 key 对应一个独立的会话进程
 const sessions = new Map();
@@ -238,7 +243,7 @@ function createWindow() {
             title: (document.getElementById('session-title') || {}).textContent || null,
             sessionItems: document.querySelectorAll('.session-item').length,
             groups: document.querySelectorAll('.session-group').length,
-            trashCount: (document.getElementById('trash-count') || {}).textContent || null,
+            trashRows: document.querySelectorAll('#trash-list .trash-modal-row').length,
             accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
             pageBg: getComputedStyle(document.body).backgroundColor,
             hasInput: !!document.getElementById('input'),
@@ -306,6 +311,23 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
+}
+
+function emitScheduleChanged() {
+  send('schedule:changed', {
+    schedules: scheduleStore?.list() || [],
+    status: scheduleManager?.status() || { running: false, current: null },
+  });
+}
+
+function notifySchedule(title, body, scheduleId) {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body });
+  notification.on('click', () => {
+    showMainWindow();
+    send('schedule:open-runs', { scheduleId });
+  });
+  notification.show();
 }
 
 function createQuickWindow() {
@@ -643,7 +665,7 @@ async function runUiSmoke() {
   })()`);
 
   const trash = await wc.executeJavaScript(`(async () => {
-    const count = () => document.getElementById('trash-count').textContent;
+    const count = () => document.querySelectorAll('#trash-list .trash-modal-row').length;
     const item = document.querySelector('.session-item');
     if (!item) return JSON.stringify({ skipped: true });
     const rect = item.getBoundingClientRect();
@@ -657,18 +679,20 @@ async function runUiSmoke() {
     );
     const button = document.querySelector('#session-menu [data-action="trash"]');
     if (!button) return JSON.stringify({ skipped: true });
-    const list = document.getElementById('trash-list');
     const before = count();
     button.click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const after = count();
-    const closedDisplay = getComputedStyle(list).display;
-    document.getElementById('trash-toggle').click();
-    const openDisplay = getComputedStyle(list).display;
-    const arrow = document.getElementById('trash-arrow').textContent;
-    const restore = document.querySelector('#trash-list .trash-row:last-child button');
+    document.getElementById('open-trash').click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const modalOpen = !document.getElementById('trash-modal').hidden;
+    const rows = document.querySelectorAll('#trash-list .trash-modal-row').length;
+    const restore = document.querySelector(
+      '#trash-list .trash-modal-row:last-child button[data-trash-action="restore"]'
+    );
     if (restore) restore.click();
     await new Promise((resolve) => setTimeout(resolve, 600));
-    return JSON.stringify({ before, after, closedDisplay, openDisplay, arrow, restored: count() });
+    return JSON.stringify({ before, after, modalOpen, rows, restored: count() });
   })()`);
 
   const mcp = await wc.executeJavaScript(`(async () => {
@@ -2255,6 +2279,67 @@ function registerIpc() {
   ipcMain.handle('session:close', safe(async ({ key } = {}) => closeSessionManager(key)));
 
   ipcMain.handle(
+    'session:interrupt',
+    safe(async ({ key } = {}) => {
+      const manager = getSessionManager(key);
+      return manager ? manager.interrupt() : { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'schedule:list',
+    safe(async () => ({
+      ok: true,
+      schedules: scheduleStore.list(),
+      status: scheduleManager?.status() || { running: false, current: null },
+    }))
+  );
+
+  ipcMain.handle(
+    'schedule:save',
+    safe(async (payload = {}) => {
+      const schedule = scheduleStore.save(payload);
+      emitScheduleChanged();
+      return { ok: true, schedule };
+    })
+  );
+
+  ipcMain.handle(
+    'schedule:remove',
+    safe(async ({ id } = {}) => {
+      const removed = scheduleStore.remove(id);
+      emitScheduleChanged();
+      return removed ? { ok: true } : { ok: false, error: '计划不存在' };
+    })
+  );
+
+  ipcMain.handle(
+    'schedule:toggle',
+    safe(async ({ id, enabled } = {}) => {
+      const schedule = scheduleStore.toggle(id, Boolean(enabled));
+      if (!schedule) return { ok: false, error: '计划不存在' };
+      emitScheduleChanged();
+      return { ok: true, schedule };
+    })
+  );
+
+  ipcMain.handle(
+    'schedule:run-now',
+    safe(async ({ id } = {}) => {
+      if (!scheduleManager) return { ok: false, error: '定时计划尚未就绪' };
+      return scheduleManager.runNow(id);
+    })
+  );
+
+  ipcMain.handle(
+    'schedule:runs',
+    safe(async ({ scheduleId = '', limit = 50 } = {}) => ({
+      ok: true,
+      runs: scheduleStore.listRuns({ scheduleId, limit }),
+    }))
+  );
+
+  ipcMain.handle(
     'session:focus',
     safe(async ({ key } = {}) => {
       const manager = getSessionManager(key);
@@ -2414,10 +2499,21 @@ if (!gotLock) {
     });
     usageFile = path.join(app.getPath('userData'), 'usage.jsonl');
     pricingStore = new ModelsDevPricingStore(app.getPath('userData'));
+    scheduleStore = new ScheduleStore({ dir: app.getPath('userData') });
+    scheduleManager = new ScheduleManager({
+      store: scheduleStore,
+      createSessionManager: () =>
+        new SessionManager({ claudeExecutable: resolveClaudeExecutable() }),
+      getProviderRuntime,
+      notify: notifySchedule,
+      onChanged: emitScheduleChanged,
+      onRunFinished: (run) => send('schedule:run-finished', { run }),
+    });
     registerIpc();
     buildMenu();
     createWindow();
     startIdleReaper();
+    scheduleManager.start();
     if (!IS_SMOKE) {
       setTimeout(() => {
         syncModelsDevPricing(false).catch(() => {});
@@ -2457,6 +2553,7 @@ if (!gotLock) {
       clearInterval(idleTimer);
       idleTimer = null;
     }
+    scheduleManager?.stop();
     closeAllSessions();
   });
 }

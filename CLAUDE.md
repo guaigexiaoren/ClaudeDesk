@@ -17,7 +17,7 @@ ClaudeDesk 是 Claude Code 的桌面图形客户端：Electron 45 + esbuild + `@
 npm install
 npm start                  # 开发运行；prestart 会先执行 build:renderer
 npm run build:renderer     # esbuild 构建 bundle.js / bundle.css / highlight.bundle.js
-npm test                   # node --test，共 126 项单元测试
+npm test                   # node --test，共 152 项单元测试
 node --test tests/format.test.js                                     # 只跑一个测试文件
 node --test --test-name-pattern="关键词" tests/session-groups.test.js  # 只跑匹配的用例
 node tools/e2e-session.js  # 端到端冒烟：真实拉起 Claude（会消耗少量额度）
@@ -44,13 +44,18 @@ npm run dist:mac           # macOS：dmg + zip（必须在 Mac 上执行）
 - `preload.cjs`：`contextBridge` 暴露 `window.desk` 白名单接口和事件订阅，渲染层只能通过这些接口访问主进程。
 - `store.js`：`app.getPath('userData')/settings.json` 的原子读写（临时文件 + rename）。
 - `library-store.js`：`userData/library.json` 的资料库元数据。文件条目只保存原绝对路径（列表时 stat 出 `exists`/`size`，不复制文件），片段保存标题和正文；按 Windows 大小写不敏感路径去重。
+- `schedule-cron.js`：定时计划的纯计算，解析 5 段 cron（`*`/列表/范围/步长，本地时区）、计算下一次运行时间和中文摘要。
+- `schedule-store.js`：`userData/schedules.json` 的计划与最近 200 条运行记录，原子读写并校验名称、提示词、频率、权限模式和结束时间。
+- `schedule-manager.js`：本地调度器，每 5 秒检查到期计划；到期后先推进下一次时间，不做错过补跑；同一时间只运行一个计划，其余到期项记「已跳过」。每次运行创建独立 `SessionManager`，无人值守时自动拒绝权限、跳过提问和计划审批，结束后写运行记录并发系统通知。
 - `update-check.js`：比较 GitHub 各分支最新提交/版本与本地构建信息，纯函数可单测；构建时由 `tools/write-build-info.js` 写入 `electron/build-info.json`。
 
 ### 渲染层（`renderer/`，ESM 源码）
 
 - `app.js` 是唯一 UI 源码，由 esbuild 打包成 `bundle.js` / `bundle.css`；`highlight-entry.js` 生成按需加载的懒加载包；`quick.html` + `quick.js` 是快速提问窗口；`session-groups.js`、`format.js`、`ticket-facts.js`、`theme.js`、`accent.js`、`library.js` 是可直接测试的纯函数模块。
 - 渲染层默认 `uiMode: 'ticket'`：权限审批以对话内联卡呈现，提问和计划审批在输入框上方的 `#approval-dock` 呈现；计划「拒绝并反馈」复用主输入框的反馈模式。侧栏目录可折叠并显示待审批数量；旧的 `#question-review` 面板和计划 dock 只保留为兼容路径。
+- 侧栏底部「回收站」打开与设置同风格的弹窗，可单个或勾选多个会话恢复、清空所选，也可全部清空；清空会调用 SDK 彻底删除会话文件，操作前二次确认。
 - 侧栏底部「资料库」打开居中弹窗，分「文件」「常用片段」「Claude 文档」三页。文件通过 `library:preview` 读取图片/文本预览（其他格式交给系统程序），选中后可走现有附件链路加入对话；片段可直接插入输入框；「Claude 文档」收集当前会话历史里出现过的 Markdown（工具调用与 `@` 引用），支持预览、编辑并原子保存，不再扫描 `~/.claude`。文件不复制，原文件丢失时条目显示「已丢失」。
+- 「资料库」和「设置」之间的「定时计划」打开同类弹窗，分「计划」「运行记录」两页，并复用同一弹窗显示新建/编辑表单；支持一次、每天、每周、间隔和自定义 cron，可立即运行、暂停、编辑、删除。完成/失败/超时会通过系统通知和 `schedule:run-finished` 事件刷新侧栏会话列表。
 - 关键状态集中在 `app.js` 顶部的 `state`：`activeKey`、`keyToSession/sessionKeys`、`sessionStatus`、`commandsByKey/metaByKey/modeByKey`、`historyCache/historyView`、`pendingEvents`、`switchToken`。
 - 事件流：主进程 `session:event/state/permission/question/plan/error` → preload 订阅 → `handleSessionEvent`。非当前会话只更新状态灯和后台活动计时，不渲染；当前会话才进入 `handleEvent`。
 - 切换会话用 `switchToken` 丢弃过期结果；历史只保留最近 5 个会话的内存缓存，每次只渲染最近 50 条，顶部「加载更早」按需追加。
@@ -69,7 +74,7 @@ npm run dist:mac           # macOS：dmg + zip（必须在 Mac 上执行）
 
 ### 测试
 
-`tests/` 使用 Node 内置 runner，覆盖纯逻辑：消息队列、权限/问答/计划的回填、会话分组、会话状态机、耗时格式。测试不启动 Electron；界面改动用 `npm start` 和 `tools/e2e-session.js` 验证。
+`tests/` 使用 Node 内置 runner，覆盖纯逻辑：消息队列、权限/问答/计划的回填、中断收尾、会话分组、会话状态机、耗时格式、cron 解析、定时计划存储与调度（假时钟/假会话）。测试不启动 Electron；界面改动用 `npm start` 和 `tools/e2e-session.js` 验证。
 
 ## 仓库特有的注意事项
 

@@ -69,12 +69,21 @@ contextBridge.exposeInMainWorld('desk', {
   startSession: (options) => ipcRenderer.invoke('session:start', options),
   resumeSession: (options) => ipcRenderer.invoke('session:resume', options),
   send: (text, options = {}) => ipcRenderer.invoke('session:send', { text, ...options }),
+  interrupt: (options = {}) => ipcRenderer.invoke('session:interrupt', options),
   setPermissionMode: (options) => ipcRenderer.invoke('session:set-permission-mode', options),
   closeSession: (options = {}) => ipcRenderer.invoke('session:close', options),
   focusSession: (options = {}) => ipcRenderer.invoke('session:focus', options),
   respondPermission: (payload = {}) => ipcRenderer.invoke('permission:respond', payload),
   respondQuestion: (payload = {}) => ipcRenderer.invoke('question:respond', payload),
   respondPlan: (payload = {}) => ipcRenderer.invoke('plan:respond', payload),
+
+  // 定时计划
+  listSchedules: () => ipcRenderer.invoke('schedule:list'),
+  saveSchedule: (payload) => ipcRenderer.invoke('schedule:save', payload),
+  removeSchedule: (id) => ipcRenderer.invoke('schedule:remove', { id }),
+  toggleSchedule: (id, enabled) => ipcRenderer.invoke('schedule:toggle', { id, enabled }),
+  runScheduleNow: (id) => ipcRenderer.invoke('schedule:run-now', { id }),
+  getScheduleRuns: (options = {}) => ipcRenderer.invoke('schedule:runs', options),
 
   // 事件
   onEvent: subscribe('session:event'),
@@ -86,6 +95,9 @@ contextBridge.exposeInMainWorld('desk', {
   onError: subscribe('session:error'),
   onStderr: subscribe('session:stderr'),
   onSessionReleased: subscribe('session:released'),
+  onScheduleChanged: subscribe('schedule:changed'),
+  onScheduleRunFinished: subscribe('schedule:run-finished'),
+  onScheduleOpenRuns: subscribe('schedule:open-runs'),
   onNewSession: subscribe('menu:new-session'),
   onPickDirectory: subscribe('menu:pick-directory'),
   onMenuExport: subscribe('menu:export'),
