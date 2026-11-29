@@ -175,10 +175,6 @@ function queueKeys(tickets, key) {
 }
 
 module.exports = {
-  normalizePath,
-  isAbsolutePath,
-  joinPath,
-  filePathOf,
   isInside,
   deriveScope,
   describeImpact,

@@ -168,4 +168,4 @@ function resolveAccent(key, theme) {
   };
 }
 
-module.exports = { ACCENT_KEYS, ACCENTS, isNeutralAccent, resolveAccent };
+module.exports = { ACCENT_KEYS, resolveAccent };

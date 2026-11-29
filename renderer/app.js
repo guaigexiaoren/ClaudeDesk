@@ -53,23 +53,6 @@ const TOOL_SUMMARY = {
   TodoWrite: () => '更新任务列表',
 };
 
-const DIR_TONES = ['claude', 'blue', 'green', 'purple', 'pink', 'amber'];
-
-/** 目录路径越稳定，颜色越稳定；空目录（置顶组）交给 accent 色。 */
-function toneForDir(dir) {
-  const normalized = String(dir || '')
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '')
-    .toLowerCase();
-  if (!normalized) return '';
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < normalized.length; i += 1) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return DIR_TONES[(hash >>> 0) % DIR_TONES.length];
-}
-
 const GROUP_ICON_PATHS = {
   folder:
     'M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.6h4.8A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z',
@@ -243,7 +226,6 @@ const state = {
   cwdByKey: new Map(),
   ticketQueueByKey: new Map(),
   ticketSubmitting: null,
-  planFeedback: null,
   library: {
     items: [],
     tab: 'files',
@@ -298,8 +280,6 @@ const els = {
   sessionMenu: $('session-menu'),
   sessionTimeTip: $('session-time-tip'),
   approvalDock: $('approval-dock'),
-  feedbackBar: $('feedback-bar'),
-  feedbackCancel: $('feedback-cancel'),
   addDirectory: $('add-directory'),
   trashToggle: $('trash-toggle'),
   trashArrow: $('trash-arrow'),
@@ -741,7 +721,7 @@ function readFileAsDataUrl(file) {
 }
 
 async function addAttachmentFiles(files) {
-  if (state.planFeedback) return;
+  if (activePendingPlan()) return;
   const target = state.attachments;
   for (const file of files || []) {
     if (state.attachments !== target) return;
@@ -787,7 +767,6 @@ async function addAttachmentFiles(files) {
 }
 
 async function pickAttachments() {
-  if (state.planFeedback) return;
   const result = await window.desk.pickAttachments();
   if (result?.ok && Array.isArray(result.paths) && result.paths.length > 0) {
     await addAttachmentPaths(result.paths);
@@ -2151,19 +2130,32 @@ function setRunning(running) {
   updateTurnTimeDisplay();
 }
 
+function activePendingPlan() {
+  return Boolean(
+    state.uiMode === 'ticket' &&
+      state.activeKey &&
+      pendingTickets(state.activeKey).some(
+        (ticket) => ticket.kind === 'plan' && ticket.status === 'pending'
+      )
+  );
+}
+
 function renderComposerMode() {
-  const feedback = Boolean(state.planFeedback);
-  const running = !feedback && state.running;
-  els.input.placeholder = feedback
-    ? '写下拒绝原因，Enter 提交，Esc 取消'
+  // 计划待处理时锁定主输入框：反馈改为在计划卡内填写，避免两套提交入口。
+  const planPending = activePendingPlan();
+  const running = !planPending && state.running;
+  els.input.readOnly = planPending;
+  els.input.placeholder = planPending
+    ? '请先处理上方的计划（批准，或拒绝并说明要改什么）'
     : running
       ? 'Claude 正在工作，输入内容会插入当前任务…'
       : '给 Claude 发消息…';
-  const label = feedback ? '提交反馈' : running ? '插入' : '发送';
+  const label = planPending ? '待审批' : running ? '插入' : '发送';
   els.send.title = label;
   els.send.setAttribute('aria-label', label);
-  els.attach.disabled = feedback;
-  els.feedbackBar.hidden = !feedback;
+  els.send.disabled = planPending;
+  els.attach.disabled = planPending;
+  if (planPending) hideSlashPalette();
   const sendIcon = els.send.querySelector('.icon-send');
   const insertIcon = els.send.querySelector('.icon-insert');
   if (sendIcon) sendIcon.hidden = running;
@@ -2442,7 +2434,6 @@ function switchSettingsTab(tab) {
 }
 
 function resetConversation() {
-  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: false });
   hideSessionTimeTip();
   saveDraft(state.activeKey);
   state.switchToken += 1;
@@ -4097,8 +4088,8 @@ async function addLibraryFiles() {
 }
 
 async function addFileItemsToChat(items, { clearChecked = false } = {}) {
-  if (state.planFeedback) {
-    setLibraryStatus('请先完成计划反馈', true);
+  if (activePendingPlan()) {
+    setLibraryStatus('请先处理上方的计划', true);
     return;
   }
   const usable = (Array.isArray(items) ? items : []).filter(Boolean);
@@ -4371,8 +4362,8 @@ function cancelLibrarySnippetEditor() {
 }
 
 function insertLibrarySnippet(content) {
-  if (state.planFeedback) {
-    setLibraryStatus('请先完成计划反馈', true);
+  if (activePendingPlan()) {
+    setLibraryStatus('请先处理上方的计划', true);
     return;
   }
   if (!closeLibraryModal()) return;
@@ -5551,8 +5542,7 @@ async function resumeSession(session) {
     return;
   }
 
-  // 切走前结束反馈模式并保存旧会话草稿；先 touch 目标，避免随后保存时把目标淘汰
-  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: true });
+  // 切走前保存旧会话草稿；先 touch 目标，避免随后保存时把目标淘汰
   hideSessionTimeTip();
   state.drafts.get(key);
   saveDraft(state.activeKey);
@@ -5665,11 +5655,13 @@ async function resumeSession(session) {
     }
   }
 
-  if (historyFailed || token !== state.switchToken) return;
+  if (token !== state.switchToken) return;
 
+  // 历史读取失败时也要渲染待审批卡，否则输入框已锁定但上方看不到计划卡。
   applyPendingPlans(key);
   recalcAwaitingUser();
   if (hasPendingPlan(key)) setActivity('等待你审批计划…');
+  if (historyFailed) return;
 
   if (state.startedKeys.has(key)) {
     const focus = await window.desk.focusSession({ key });
@@ -5691,9 +5683,6 @@ async function resumeSession(session) {
 /* ---------------- 权限弹窗 ---------------- */
 
 function clearPrompts(key) {
-  if (state.planFeedback?.key === key) {
-    endPlanFeedback({ restore: true, keepDraft: false });
-  }
   state.permissionQueue = state.permissionQueue.filter((entry) => entry.key !== key);
   state.questionQueue = state.questionQueue.filter((request) => request.__key !== key);
   for (const [planKey, record] of [...state.pendingPlans]) {
@@ -5860,9 +5849,6 @@ function expireTicketsForKey(key) {
   const list = state.ticketQueueByKey.get(key) || [];
   const pending = list.filter((ticket) => ticket.status === 'pending');
   if (pending.length === 0) return;
-  if (state.planFeedback?.key === key && pending.includes(state.planFeedback.ticket)) {
-    endPlanFeedback({ restore: true, keepDraft: false });
-  }
   for (const ticket of pending) ticket.status = 'expired';
   state.ticketQueueByKey.set(
     key,
@@ -5876,6 +5862,7 @@ function clearApprovalDock() {
   if (!els.approvalDock) return;
   els.approvalDock.innerHTML = '';
   els.approvalDock.hidden = true;
+  renderComposerMode();
 }
 
 function renderApprovals(key = state.activeKey) {
@@ -5898,6 +5885,7 @@ function renderApprovalDock(tickets) {
   const items = tickets.filter((ticket) => ticket.kind === 'question' || ticket.kind === 'plan');
   if (items.length === 0) {
     els.approvalDock.hidden = true;
+    renderComposerMode();
     return;
   }
   const nearBottom =
@@ -5910,6 +5898,7 @@ function renderApprovalDock(tickets) {
     els.approvalDock.appendChild(buildTicketSheet(ticket));
   }
   els.approvalDock.hidden = false;
+  renderComposerMode();
   if (nearBottom) scrollToBottom();
 }
 
@@ -6155,13 +6144,14 @@ function buildQuestionActions(ticket, sheet, actions) {
 }
 
 function buildPlanActions(ticket, sheet, actions) {
+  actions.replaceChildren();
   const buttons = document.createElement('div');
   buttons.className = 'ticket-buttons';
   const reject = document.createElement('button');
   reject.type = 'button';
   reject.className = 'ticket-reject';
-  reject.textContent = '拒绝并反馈';
-  reject.addEventListener('click', () => beginPlanFeedback(ticket));
+  reject.textContent = '拒绝并修改';
+  reject.addEventListener('click', () => openPlanFeedback(ticket, sheet, actions));
 
   const approve = document.createElement('button');
   approve.type = 'button';
@@ -6174,6 +6164,74 @@ function buildPlanActions(ticket, sheet, actions) {
 
   buttons.append(reject, approve);
   actions.appendChild(buttons);
+}
+
+/** 计划拒绝反馈：输入框直接长在审批卡里，不占用主聊天输入框。 */
+function openPlanFeedback(ticket, sheet, actions) {
+  if (!ticket || ticket.kind !== 'plan' || ticket.status !== 'pending') return;
+  ticket.feedbackOpen = true;
+  actions.replaceChildren();
+
+  const editor = document.createElement('div');
+  editor.className = 'ticket-feedback-editor';
+  const input = document.createElement('textarea');
+  input.className = 'ticket-feedback-input';
+  input.rows = 3;
+  input.placeholder = '告诉 Claude 想怎么改（Enter 提交，Shift+Enter 换行）';
+  input.value = ticket.feedbackDraft || '';
+  input.addEventListener('input', () => {
+    ticket.feedbackDraft = input.value;
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePlanFeedback(ticket, sheet, actions);
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      submitPlanFeedback(ticket, sheet, actions);
+    }
+  });
+
+  const row = document.createElement('div');
+  row.className = 'ticket-feedback-buttons';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'ticket-reject';
+  cancel.textContent = '取消';
+  cancel.addEventListener('click', () => closePlanFeedback(ticket, sheet, actions));
+  const submit = document.createElement('button');
+  submit.type = 'button';
+  submit.className = 'ticket-sign';
+  submit.textContent = '提交反馈';
+  submit.addEventListener('click', () => submitPlanFeedback(ticket, sheet, actions));
+  row.append(cancel, submit);
+
+  editor.append(input, row);
+  actions.appendChild(editor);
+  input.focus();
+  try {
+    input.setSelectionRange(input.value.length, input.value.length);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function closePlanFeedback(ticket, sheet, actions) {
+  ticket.feedbackOpen = false;
+  buildPlanActions(ticket, sheet, actions);
+  actions.querySelector('.ticket-reject')?.focus();
+}
+
+function submitPlanFeedback(ticket, sheet, actions) {
+  const input = actions.querySelector('.ticket-feedback-input');
+  ticket.feedbackDraft = input ? input.value : ticket.feedbackDraft || '';
+  ticket.feedbackOpen = false;
+  submitTicket(ticket, 'reject', sheet, ticket.feedbackDraft.trim());
 }
 
 function buildTicketSheet(ticket) {
@@ -6216,8 +6274,18 @@ function buildTicketSheet(ticket) {
   else buildPlanActions(ticket, sheet, actions);
 
   sheet.append(head, body, actions);
+  if (ticket.kind === 'plan' && ticket.feedbackOpen) {
+    openPlanFeedback(ticket, sheet, actions);
+    requestAnimationFrame(() => {
+      const input = actions.querySelector('.ticket-feedback-input');
+      if (input && (!document.activeElement || document.activeElement === document.body)) {
+        input.focus();
+      }
+    });
+  }
   sheet.addEventListener('keydown', (event) => {
-    if (event.target.matches('textarea, input, select')) return;
+    // 按钮/输入框上的 Enter 交给原生行为，避免被卡片级“批准”快捷键劫持
+    if (event.target.closest('textarea, input, select, button, a')) return;
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       sheet.querySelector('.ticket-sign')?.click();
@@ -6345,72 +6413,8 @@ async function submitTicket(ticket, action, sheet, feedback = '') {
   state.ticketSubmitting = null;
 }
 
-/* ---------------- 计划拒绝反馈（复用主输入框） ---------------- */
-
-function beginPlanFeedback(ticket) {
-  if (!ticket || ticket.kind !== 'plan' || ticket.status !== 'pending') return;
-  if (ticket.key !== state.activeKey || state.ticketSubmitting === ticket.id) return;
-  if (state.planFeedback) endPlanFeedback({ restore: true, keepDraft: true });
-
-  state.planFeedback = {
-    ticket,
-    key: ticket.key,
-    snapshot: {
-      text: els.input.value,
-      attachments: state.attachments.slice(),
-      start: els.input.selectionStart ?? 0,
-      end: els.input.selectionEnd ?? 0,
-    },
-  };
-  els.input.value = ticket.feedbackDraft || '';
-  state.attachments = [];
-  renderAttachments();
-  hideSlashPalette();
-  renderComposerMode();
-  els.input.focus();
-  try {
-    const length = els.input.value.length;
-    els.input.setSelectionRange(length, length);
-  } catch {
-    /* 忽略 */
-  }
-  autosize();
-}
-
-function endPlanFeedback({ restore = true, keepDraft = false } = {}) {
-  const current = state.planFeedback;
-  if (!current) return;
-  if (current.ticket) {
-    current.ticket.feedbackDraft = keepDraft ? els.input.value : '';
-  }
-  state.planFeedback = null;
-  if (restore && current.snapshot) {
-    els.input.value = current.snapshot.text;
-    state.attachments = current.snapshot.attachments.slice();
-    renderAttachments();
-    autosize();
-    try {
-      els.input.setSelectionRange(current.snapshot.start, current.snapshot.end);
-    } catch {
-      /* 忽略 */
-    }
-  }
-  renderComposerMode();
-}
-
-function submitPlanFeedback() {
-  const current = state.planFeedback;
-  if (!current) return;
-  const text = els.input.value.trim();
-  const ticket = current.ticket;
-  const sheet = ticketSheets.get(ticket) || null;
-  endPlanFeedback({ restore: true, keepDraft: false });
-  submitTicket(ticket, 'reject', sheet, text);
-}
-
 function onSendClick() {
-  if (state.planFeedback) submitPlanFeedback();
-  else sendMessage();
+  sendMessage();
 }
 
 /* ---------------- 提问面板 ---------------- */
@@ -7165,10 +7169,6 @@ function handleCommands(commands) {
 }
 
 function updateSlashPalette() {
-  if (state.planFeedback) {
-    hideSlashPalette();
-    return;
-  }
   const value = els.input.value;
   if (!value.startsWith('/') || value.includes(' ') || state.commands.length === 0) {
     hideSlashPalette();
@@ -7347,7 +7347,6 @@ const NEW_DRAFT_KEY = '__composer__';
 
 /** 按会话保存输入框草稿（文字 + 附件），切走不串台。 */
 function saveDraft(key) {
-  if (state.planFeedback) return;
   const draftKey = key || NEW_DRAFT_KEY;
   const text = els.input.value;
   if (!text && state.attachments.length === 0) {
@@ -7363,7 +7362,6 @@ function saveDraft(key) {
 }
 
 function restoreDraft(key) {
-  if (state.planFeedback) return;
   const draft = state.drafts.get(key || NEW_DRAFT_KEY);
   els.input.value = draft?.text || '';
   state.attachments = draft ? draft.attachments.slice() : [];
@@ -7435,8 +7433,7 @@ async function ensureSession() {
 }
 
 async function sendMessage() {
-  if (state.planFeedback) return;
-  if (state.sending || state.replaying) return;
+  if (activePendingPlan() || state.sending || state.replaying) return;
   const text = els.input.value.trim();
   const attachments = state.attachments.slice();
   if (!text && attachments.length === 0) return;
@@ -7643,9 +7640,6 @@ async function init() {
 
   els.send.addEventListener('click', onSendClick);
   els.stop.addEventListener('click', stopCurrent);
-  els.feedbackCancel.addEventListener('click', () =>
-    endPlanFeedback({ restore: true, keepDraft: false })
-  );
 
   els.sessionList.addEventListener('mouseover', (event) => {
     const item = event.target.closest?.('.session-item');
@@ -7793,10 +7787,6 @@ async function init() {
 
   els.input.addEventListener('input', () => {
     autosize();
-    if (state.planFeedback) {
-      state.planFeedback.ticket.feedbackDraft = els.input.value;
-      return;
-    }
     updateSlashPalette();
   });
   els.attach.addEventListener('click', pickAttachments);
@@ -7822,22 +7812,6 @@ async function init() {
     });
   }
   els.input.addEventListener('keydown', (event) => {
-    if (state.planFeedback) {
-      if (event.isComposing) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        endPlanFeedback({ restore: true, keepDraft: false });
-        return;
-      }
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        submitPlanFeedback();
-        return;
-      }
-      return;
-    }
     if (!els.slashPalette.hidden) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -7880,10 +7854,6 @@ async function init() {
     if (event.key !== 'Escape') return;
     if (!els.libraryModal.hidden) {
       closeLibraryModal();
-      return;
-    }
-    if (state.planFeedback) {
-      endPlanFeedback({ restore: true, keepDraft: false });
       return;
     }
     if (!els.sessionMenu.hidden) {
@@ -8045,7 +8015,11 @@ async function init() {
     }
   });
   window.desk.onQuickSend(({ text }) => {
-    if (!text || state.planFeedback) return;
+    if (!text) return;
+    if (activePendingPlan()) {
+      appendNotice('请先处理上方的计划');
+      return;
+    }
     els.input.value = text;
     autosize();
     if (!state.sending) sendMessage();

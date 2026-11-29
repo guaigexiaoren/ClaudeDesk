@@ -19,7 +19,6 @@ contextBridge.exposeInMainWorld('desk', {
   pickAttachments: () => ipcRenderer.invoke('dialog:pick-attachments'),
   describeFile: (path) => ipcRenderer.invoke('file:describe', { path }),
   pathForFile: (file) => webUtils.getPathForFile(file),
-  showInFolder: (target) => ipcRenderer.invoke('shell:show-in-folder', target),
   saveText: (options) => ipcRenderer.invoke('dialog:save-text', options),
 
   // 资料库
@@ -75,9 +74,7 @@ contextBridge.exposeInMainWorld('desk', {
   startSession: (options) => ipcRenderer.invoke('session:start', options),
   resumeSession: (options) => ipcRenderer.invoke('session:resume', options),
   send: (text, options = {}) => ipcRenderer.invoke('session:send', { text, ...options }),
-  interrupt: (options = {}) => ipcRenderer.invoke('session:interrupt', options),
-  setModel: (options = {}) => ipcRenderer.invoke('session:set-model', options),
-  setPermissionMode: (options = {}) => ipcRenderer.invoke('session:set-permission-mode', options),
+  setPermissionMode: (options) => ipcRenderer.invoke('session:set-permission-mode', options),
   closeSession: (options = {}) => ipcRenderer.invoke('session:close', options),
   focusSession: (options = {}) => ipcRenderer.invoke('session:focus', options),
   respondPermission: (payload = {}) => ipcRenderer.invoke('permission:respond', payload),

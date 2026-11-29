@@ -8,12 +8,6 @@ const THEME_BACKGROUNDS = {
   light: '#faf9f5',
 };
 
-const THEME_LABELS = {
-  dark: '暖黑',
-  pure: '纯黑',
-  light: '白色',
-};
-
 /** 非法或缺失的值一律回落到暖黑主题，保证旧设置文件可用。 */
 function normalizeTheme(value) {
   if (value === 'light') return 'light';
@@ -21,4 +15,4 @@ function normalizeTheme(value) {
   return 'dark';
 }
 
-module.exports = { THEMES, THEME_BACKGROUNDS, THEME_LABELS, normalizeTheme };
+module.exports = { THEMES, THEME_BACKGROUNDS, normalizeTheme };

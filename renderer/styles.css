@@ -875,30 +875,6 @@ body.sidebar-collapsed #sidebar {
   padding-top: 10px;
 }
 
-.footer-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.sidebar-footer .ghost-button {
-  flex: 1;
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 7px 8px;
-  font-size: 12px;
-  text-align: center;
-}
-
-.sidebar-footer .ghost-button svg {
-  width: 14px;
-  height: 14px;
-  display: block;
-  flex: none;
-}
-
 .usage-panel {
   display: flex;
   flex-direction: column;
@@ -1939,27 +1915,6 @@ body.sidebar-collapsed #sidebar {
   height: 16px;
 }
 
-.feedback-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--accent-border);
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.feedback-bar .ghost-button {
-  padding: 3px 10px;
-  font-size: 11px;
-  flex: none;
-}
-
 /* 附件区 */
 
 .attachment-bar {
@@ -2978,15 +2933,6 @@ body.sidebar-collapsed #sidebar {
 
 /* 回收站 */
 
-.trash-section {
-  flex: none;
-  gap: 4px;
-}
-
-.trash-section .session-list {
-  max-height: 180px;
-}
-
 .trash-toggle {
   display: flex;
   align-items: center;
@@ -3779,6 +3725,43 @@ body.sidebar-collapsed #sidebar {
   font: 500 11px/1 var(--font-mono);
 }
 
+/* 计划卡内联反馈：反馈输入留在审批卡里，不占用主输入框 */
+.ticket-feedback-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ticket-feedback-input {
+  width: 100%;
+  min-height: 64px;
+  resize: none;
+  padding: 8px 10px;
+  border: 1px solid var(--ticket-line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ticket-feedback-input:focus {
+  outline: none;
+  border-color: var(--accent-border);
+}
+
+.ticket-feedback-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ticket-feedback-buttons .ticket-sign {
+  flex: 0 0 auto;
+  padding: 7px 14px;
+}
+
 .ticket-stamp {
   position: absolute;
   top: 58px;
@@ -4193,8 +4176,7 @@ body.sidebar-collapsed #sidebar {
 }
 
 .library-preview-empty,
-.library-preview-missing,
-.library-preview-unsupported {
+.library-preview-missing {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.7;

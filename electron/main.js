@@ -1629,14 +1629,6 @@ function registerIpc() {
   );
 
   ipcMain.handle(
-    'shell:show-in-folder',
-    safe(async (target) => {
-      if (target) shell.showItemInFolder(target);
-      return { ok: true };
-    })
-  );
-
-  ipcMain.handle(
     'library:list',
     safe(async () => {
       return { ok: true, items: await libraryStore.list() };
@@ -2230,23 +2222,6 @@ function registerIpc() {
       if (!manager) return { ok: false, error: '会话尚未启动' };
       focusedKey = key;
       return manager.send(content ?? text, { priority: steer ? 'next' : undefined });
-    })
-  );
-
-  ipcMain.handle(
-    'session:interrupt',
-    safe(async ({ key } = {}) => {
-      const manager = getSessionManager(key);
-      return manager ? manager.interrupt() : { ok: true };
-    })
-  );
-
-  ipcMain.handle(
-    'session:set-model',
-    safe(async ({ key, model } = {}) => {
-      store.merge({ model });
-      const manager = getSessionManager(key);
-      return manager ? manager.setModel(model) : { ok: true };
     })
   );
 
