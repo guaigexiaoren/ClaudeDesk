@@ -764,7 +764,7 @@
               <header class="library-head">
                 <div class="library-heading">
                   <h4>Claude 文档</h4>
-                  <p>递归扫描 Claude 配置目录下的 .md，只读预览</p>
+                  <p>当前会话里出现过的 Markdown，可预览和编辑</p>
                 </div>
                 <div class="library-head-actions">
                   <input
@@ -775,7 +775,7 @@
                     spellcheck="false"
                   />
                   <button id="library-claude-scan" class="primary-button small-button" type="button">
-                    扫描
+                    刷新
                   </button>
                 </div>
               </header>
@@ -784,7 +784,7 @@
                 <div class="library-list-column">
                   <div id="library-claude-list" class="library-list"></div>
                   <div id="library-claude-empty" class="empty-hint" hidden>
-                    点击「扫描」查找 Claude 配置目录下的 Markdown 文档。
+                    打开一个会话后，这里显示会话里出现过的 Markdown 文件。
                   </div>
                 </div>
                 <aside id="library-claude-preview" class="library-preview"></aside>
@@ -800,6 +800,7 @@
     </div>
 
     <div id="session-menu" class="session-menu" hidden></div>
+    <div id="dir-menu" class="session-menu" hidden></div>
     <div id="session-time-tip" class="session-time-tip" role="tooltip" hidden></div>
 
     <script src="bundle.js" defer></script>

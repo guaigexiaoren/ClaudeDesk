@@ -4,10 +4,10 @@ import 'highlight.js/styles/github-dark.css';
 import { buildSessionGroups } from './session-groups.js';
 import { formatDuration, formatStallLabel, formatSessionTime } from './format.js';
 import {
-  filterClaudeDocs,
+  collectMarkdownPaths,
   filterLibraryItems,
-  groupClaudeDocs,
   isLibraryImage,
+  isMarkdownName,
   libraryBadge,
   snippetSummary,
 } from './library.js';
@@ -256,6 +256,7 @@ const state = {
     claudePreview: null,
     claudePreviewLoading: false,
     claudePreviewCache: new Map(),
+    editing: null,
   },
 };
 
@@ -278,6 +279,7 @@ const els = {
   sessionTurnTime: $('session-turn-time'),
   sessionList: $('session-list'),
   sessionMenu: $('session-menu'),
+  dirMenu: $('dir-menu'),
   sessionTimeTip: $('session-time-tip'),
   approvalDock: $('approval-dock'),
   addDirectory: $('add-directory'),
@@ -2411,7 +2413,8 @@ async function checkForUpdates(force = false) {
 function switchSettingsTab(tab) {
   if (tab === 'usage') tab = 'general';
   state.settingsTab = tab;
-  for (const button of document.querySelectorAll('.settings-tab')) {
+  // 资料库页签也复用 .settings-tab，必须只处理设置页自己的页签
+  for (const button of document.querySelectorAll('[data-settings-tab]')) {
     button.classList.toggle('active', button.dataset.settingsTab === tab);
   }
   for (const panel of document.querySelectorAll('.settings-panel')) {
@@ -2564,6 +2567,7 @@ async function refreshSessions(force = false) {
 function renderSessionGroups() {
   hideSessionTimeTip();
   closeSessionMenu();
+  closeDirMenu();
   const groups = buildSessionGroups(state.sessions, state.settings.trash || [], state.cwd, {
     pinned: state.settings.pinned || [],
     query: state.searchQuery,
@@ -2628,7 +2632,14 @@ function renderSessionGroups() {
 
       header.addEventListener('contextmenu', (event) => {
         event.preventDefault();
-        moveGroupToTrash(group);
+        event.stopPropagation();
+        const rect = header.getBoundingClientRect();
+        const hasPointer = event.clientX !== 0 || event.clientY !== 0;
+        openDirMenu(
+          group,
+          hasPointer ? event.clientX : rect.left + 8,
+          hasPointer ? event.clientY : rect.bottom + 2
+        );
       });
     }
 
@@ -2760,6 +2771,46 @@ function closeSessionMenu() {
   if (els.sessionMenu.hidden) return;
   els.sessionMenu.hidden = true;
   els.sessionMenu.replaceChildren();
+}
+
+let dirMenuGroup = null;
+
+function closeDirMenu() {
+  dirMenuGroup = null;
+  if (!els.dirMenu || els.dirMenu.hidden) return;
+  els.dirMenu.hidden = true;
+  els.dirMenu.replaceChildren();
+}
+
+function openDirMenu(group, x, y) {
+  hideSessionTimeTip();
+  closeSessionMenu();
+  closeDirMenu();
+  dirMenuGroup = group;
+  for (const [label, action] of [
+    ['打开目录', 'open'],
+    ['移入回收站', 'trash'],
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.action = action;
+    button.textContent = label;
+    if (action === 'trash') button.classList.add('danger');
+    els.dirMenu.appendChild(button);
+  }
+  els.dirMenu.hidden = false;
+  const width = els.dirMenu.offsetWidth;
+  const height = els.dirMenu.offsetHeight;
+  els.dirMenu.style.left = `${Math.max(
+    8,
+    Math.min(x, window.innerWidth - width - 8)
+  )}px`;
+  els.dirMenu.style.top = `${Math.max(
+    8,
+    Math.min(y, window.innerHeight - height - 8)
+  )}px`;
+  const first = els.dirMenu.querySelector('button');
+  if (first) first.focus();
 }
 
 function openSessionMenu(session, x, y) {
@@ -3734,7 +3785,8 @@ function renderLibraryCounts() {
 
 function renderLibraryTabs() {
   for (const tab of libraryTabs) {
-    tab.classList.toggle('active', tab.dataset.libraryTab === state.library.tab);
+    tab.classList.remove('active');
+    if (tab.dataset.libraryTab === state.library.tab) tab.classList.add('active');
   }
   for (const panel of libraryPanels) {
     panel.hidden = panel.dataset.libraryPanel !== state.library.tab;
@@ -3844,6 +3896,7 @@ function selectLibraryFile(id) {
   const item = state.library.items.find((entry) => entry.kind === 'file' && entry.id === id);
   if (!item) return;
   state.library.selectedFileId = id;
+  state.library.editing = null;
   renderLibraryFiles();
   loadLibraryFilePreview(id);
 }
@@ -3878,7 +3931,10 @@ async function loadLibraryFilePreview(id) {
   renderLibraryFilePreview();
 
   try {
-    const result = await window.desk.previewLibraryItem(id);
+    const markdown = isMarkdownName(item.name);
+    const result = markdown
+      ? await window.desk.readMarkdown(item.path)
+      : await window.desk.previewLibraryItem(id);
     if (
       seq !== state.library.previewSeq ||
       state.library.previewId !== id ||
@@ -3887,9 +3943,13 @@ async function loadLibraryFilePreview(id) {
       return;
     }
     state.library.previewLoading = false;
-    state.library.preview = result?.ok
-      ? result.preview
-      : { kind: 'error', error: result?.error || '读取预览失败' };
+    if (result?.ok) {
+      state.library.preview = markdown
+        ? { kind: 'text', text: result.text, size: result.size, truncated: false }
+        : result.preview;
+    } else {
+      state.library.preview = { kind: 'error', error: result?.error || '读取预览失败' };
+    }
   } catch (error) {
     if (seq !== state.library.previewSeq || state.library.previewId !== id) return;
     state.library.previewLoading = false;
@@ -3908,6 +3968,35 @@ function libraryActionButton(label, className, onClick, disabled = false) {
   return button;
 }
 
+function renderMarkdownEditor(container, { path, text, onSaved, onCancel }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'library-editor';
+  const input = document.createElement('textarea');
+  input.className = 'library-editor-input';
+  input.value = text;
+  input.spellcheck = false;
+  const actions = document.createElement('div');
+  actions.className = 'library-editor-actions';
+  const save = libraryActionButton('保存', 'primary-button small-button', async () => {
+    const result = await window.desk.saveMarkdown(path, input.value);
+    if (!result?.ok) {
+      setLibraryStatus(result?.error || '保存失败', true);
+      return;
+    }
+    state.library.editing = null;
+    setLibraryStatus('已保存');
+    if (onSaved) onSaved();
+  });
+  const cancel = libraryActionButton('取消', 'ghost-button small-button', () => {
+    state.library.editing = null;
+    if (onCancel) onCancel();
+  });
+  actions.append(save, cancel);
+  wrap.append(input, actions);
+  container.appendChild(wrap);
+  input.focus();
+}
+
 function renderLibraryPreviewBody(
   container,
   preview,
@@ -3917,8 +4006,20 @@ function renderLibraryPreviewBody(
     emptyText = '选择左侧文件查看预览',
     missingTitle = '原文件已丢失',
     missingText = '文件可能已被移动、改名或删除。资料库只记录原路径。',
+    onSaved = null,
+    onCancel = null,
   } = {}
 ) {
+  const editing = state.library.editing;
+  if (editing && item && editing.path === item.path) {
+    renderMarkdownEditor(container, {
+      path: item.path,
+      text: editing.text,
+      onSaved,
+      onCancel,
+    });
+    return;
+  }
   if (loading) {
     const note = document.createElement('div');
     note.className = 'library-preview-note';
@@ -3945,10 +4046,18 @@ function renderLibraryPreviewBody(
   }
 
   if (preview.kind === 'text') {
-    const pre = document.createElement('pre');
-    pre.className = 'library-preview-text';
-    pre.textContent = preview.text || '（空文件）';
-    container.appendChild(pre);
+    if (item && isMarkdownName(item.name)) {
+      const article = document.createElement('div');
+      article.className = 'library-markdown';
+      article.innerHTML = renderMarkdown(preview.text || '');
+      container.appendChild(article);
+      highlightCode(article);
+    } else {
+      const pre = document.createElement('pre');
+      pre.className = 'library-preview-text';
+      pre.textContent = preview.text || '（空文件）';
+      container.appendChild(pre);
+    }
     if (preview.truncated) {
       const note = document.createElement('div');
       note.className = 'library-preview-note';
@@ -4044,6 +4153,20 @@ function renderLibraryFilePreview() {
       },
       item.exists === false
     ),
+    libraryActionButton(
+      '编辑',
+      'primary-button small-button',
+      () => {
+        state.library.editing = {
+          path: item.path,
+          text: state.library.preview?.text || '',
+        };
+        renderLibraryFilePreview();
+      },
+      item.exists === false ||
+        state.library.preview?.kind !== 'text' ||
+        !isMarkdownName(item.name)
+    ),
     libraryActionButton('移出资料库', 'ghost-button small-button danger', () =>
       removeLibraryItem(item.id)
     )
@@ -4054,6 +4177,11 @@ function renderLibraryFilePreview() {
     item,
     loading: state.library.previewLoading,
     emptyText: '选择左侧文件查看预览',
+    onSaved: () => {
+      state.library.preview = null;
+      loadLibraryFilePreview(item.id);
+    },
+    onCancel: () => renderLibraryFilePreview(),
   });
 }
 
@@ -4140,15 +4268,6 @@ function addLibraryItemsToChat(ids) {
     .map((id) => state.library.items.find((item) => item.kind === 'file' && item.id === id))
     .filter(Boolean);
   return addFileItemsToChat(items, { clearChecked: true });
-}
-
-function addClaudeDocsToChat(relativePaths) {
-  const items = (Array.isArray(relativePaths) ? relativePaths : [])
-    .map((relativePath) =>
-      state.library.claudeDocs.find((item) => item.relativePath === relativePath)
-    )
-    .filter(Boolean);
-  return addFileItemsToChat(items);
 }
 
 async function removeLibraryItem(id) {
@@ -4377,80 +4496,126 @@ function insertLibrarySnippet(content) {
 
 /* ---------------- Claude 文档（只读扫描 ~/.claude） ---------------- */
 
-function claudeRootDisplay() {
-  const root = String(state.library.claudeRootLabel || '').replace(/\\/g, '/');
-  if (!root || /(^|\/)\.claude\/?$/i.test(root)) return '~/.claude';
-  return root.replace(/\/+$/, '');
-}
-
-function claudeDocPathLabel(relativePath) {
-  const root = claudeRootDisplay();
-  return `${root}/${relativePath}`;
-}
-
 function updateClaudeScanButton() {
   if (!els.libraryClaudeScan) return;
   els.libraryClaudeScan.disabled = state.library.claudeScanning;
-  els.libraryClaudeScan.textContent = state.library.claudeScanning
-    ? '扫描中…'
-    : state.library.claudeScanned
-      ? '重新扫描'
-      : '扫描';
-}
-
-function claudeScanSummary(result) {
-  if (result?.rootExists === false) return '未找到 Claude 配置目录';
-  let text = `扫描完成：${Number(result?.count) || 0} 个文档`;
-  if (result?.truncated) text += '（达到扫描上限，结果可能不完整）';
-  if (Number(result?.errors) > 0) text += `，${Number(result.errors)} 个条目无法读取`;
-  return text;
+  els.libraryClaudeScan.textContent = state.library.claudeScanning ? '刷新中…' : '刷新';
 }
 
 function renderClaudeNote() {
   if (!els.libraryClaudeNote) return;
   const parts = [];
-  if (state.library.claudeError) {
-    parts.push(state.library.claudeError);
-  } else if (state.library.claudeScanning) {
-    parts.push(`正在扫描 ${state.library.claudeRootLabel}…`);
-  } else if (state.library.claudeScanned) {
-    parts.push(`目录：${state.library.claudeRootLabel}`);
-    if (!state.library.claudeRootExists) parts.push('未找到 Claude 配置目录');
-    if (state.library.claudeTruncated) parts.push('已达到扫描上限，结果可能不完整');
-    if (state.library.claudeErrors > 0) {
-      parts.push(`${state.library.claudeErrors} 个条目无法读取`);
-    }
-    if (state.library.claudeSkipped > 0) {
-      parts.push(`跳过 ${state.library.claudeSkipped} 个符号链接或超深目录`);
-    }
+  if (state.library.claudeError) parts.push(state.library.claudeError);
+  else if (state.library.claudeScanning) parts.push('正在读取当前会话…');
+  else if (state.library.claudeScanned) {
+    parts.push(`当前会话出现过的 Markdown：${state.library.claudeDocs.length} 个`);
+    if (state.library.claudeDocs.some((item) => item.exists === false)) parts.push('部分文件已丢失');
   }
   els.libraryClaudeNote.textContent = parts.join(' · ');
   els.libraryClaudeNote.hidden = parts.length === 0;
   els.libraryClaudeNote.classList.toggle('error', Boolean(state.library.claudeError));
 }
 
+async function refreshSessionDocs() {
+  if (state.library.claudeScanning) return;
+  const seq = ++state.library.claudeScanSeq;
+  state.library.claudeScanning = true;
+  state.library.claudeScanned = false;
+  state.library.claudeError = '';
+  updateClaudeScanButton();
+  renderClaudeDocs();
+  renderClaudeNote();
+  renderLibraryCounts();
+
+  const sessionId = state.sessionId;
+  if (!sessionId) {
+    state.library.claudeDocs = [];
+    state.library.claudeScanned = true;
+    state.library.claudeScanning = false;
+    state.library.claudeError = '当前没有打开的会话';
+    renderClaudeDocs();
+    renderClaudeNote();
+    renderLibraryCounts();
+    return;
+  }
+
+  let messages = state.historyCache.get(sessionId) || state.historyView?.messages || [];
+  if (!messages.length) {
+    try {
+      const result = await window.desk.getHistory({
+        sessionId,
+        dir: state.cwd || undefined,
+      });
+      if (seq !== state.library.claudeScanSeq) return;
+      if (result?.ok && Array.isArray(result.messages)) {
+        messages = result.messages;
+        state.historyCache.set(sessionId, messages);
+      }
+    } catch {
+      /* 历史读取失败时保持空列表 */
+    }
+  }
+  const paths = collectMarkdownPaths(messages);
+  const docs = [];
+  for (const filePath of paths) {
+    let info = null;
+    try {
+      info = await window.desk.describeFile(filePath);
+    } catch {
+      info = null;
+    }
+    docs.push({
+      path: filePath,
+      name: filePath.split(/[\\/]/).pop() || filePath,
+      dir: filePath.replace(/[\\/][^\\/]*$/, '') || filePath,
+      size: Number(info?.size) || 0,
+      exists: info?.ok !== false,
+    });
+  }
+  if (seq !== state.library.claudeScanSeq) return;
+  docs.sort((a, b) => a.path.localeCompare(b.path));
+  state.library.claudeDocs = docs;
+  state.library.claudeScanned = true;
+  state.library.claudeScanning = false;
+  state.library.claudePreviewCache.clear();
+  if (
+    state.library.claudeSelected &&
+    !docs.some((item) => item.path === state.library.claudeSelected)
+  ) {
+    state.library.claudeSelected = '';
+    state.library.claudePreview = null;
+  }
+  updateClaudeScanButton();
+  renderClaudeDocs();
+  renderClaudeNote();
+  renderLibraryCounts();
+  renderClaudeDocPreview();
+  if (state.library.claudeSelected) loadClaudeDocPreview(state.library.claudeSelected);
+}
+
 function renderClaudeDocs() {
   if (!els.libraryClaudeList) return;
   updateClaudeScanButton();
   const docs = state.library.claudeDocs;
-  const visible = filterClaudeDocs(docs, els.libraryClaudeSearch.value);
+  const keyword = String(els.libraryClaudeSearch.value || '').trim().toLowerCase();
+  const visible = keyword
+    ? docs.filter((item) =>
+        [item.name, item.path].some((value) =>
+          String(value || '').toLowerCase().includes(keyword)
+        )
+      )
+    : docs;
   els.libraryClaudeList.innerHTML = '';
 
   let emptyText = '';
-  if (!state.library.claudeScanned && state.library.claudeScanning) {
-    emptyText = '正在扫描 Claude 配置目录…';
+  if (state.library.claudeScanning) {
+    emptyText = '正在读取当前会话…';
+  } else if (state.library.claudeError) {
+    emptyText = state.library.claudeError;
   } else if (!state.library.claudeScanned) {
-    emptyText = state.library.claudeError
-      ? `扫描失败：${state.library.claudeError}`
-      : '点击「扫描」查找 Claude 配置目录下的 Markdown 文档。';
+    emptyText = '打开一个会话后，这里显示会话里出现过的 Markdown 文件。';
   } else if (visible.length === 0) {
-    if (docs.length === 0) {
-      emptyText = state.library.claudeRootExists
-        ? '没有找到 .md 文件。'
-        : '未找到 Claude 配置目录。';
-    } else {
-      emptyText = '没有匹配的文档。';
-    }
+    emptyText = docs.length === 0 ? '当前会话里还没有出现 .md 文件。' : '没有匹配的文件。';
   }
 
   if (emptyText) {
@@ -4460,27 +4625,34 @@ function renderClaudeDocs() {
   }
   els.libraryClaudeEmpty.hidden = true;
 
-  const groups = groupClaudeDocs(visible);
+  const groups = new Map();
+  for (const item of visible) {
+    const dir = item.dir || '会话文件';
+    if (!groups.has(dir)) groups.set(dir, []);
+    groups.get(dir).push(item);
+  }
+
   const fragment = document.createDocumentFragment();
-  for (const group of groups) {
+  for (const [dir, items] of groups) {
     const header = document.createElement('div');
     header.className = 'library-claude-group';
     const label = document.createElement('span');
-    label.textContent = group.label;
+    label.textContent = dir;
     const count = document.createElement('span');
     count.className = 'library-claude-group-count';
-    count.textContent = String(group.items.length);
+    count.textContent = String(items.length);
     header.append(label, count);
     fragment.appendChild(header);
 
-    for (const item of group.items) {
+    for (const item of items) {
       const row = document.createElement('div');
       row.className = 'library-row library-claude-row';
-      row.dataset.relativePath = item.relativePath;
+      row.dataset.path = item.path;
       row.tabIndex = 0;
       row.setAttribute('role', 'button');
-      row.title = item.relativePath;
-      if (item.relativePath === state.library.claudeSelected) row.classList.add('selected');
+      row.title = item.path;
+      if (item.path === state.library.claudeSelected) row.classList.add('selected');
+      if (item.exists === false) row.classList.add('is-missing');
 
       const badge = document.createElement('span');
       badge.className = 'library-badge';
@@ -4492,20 +4664,24 @@ function renderClaudeDocs() {
       title.className = 'library-row-title';
       const name = document.createElement('span');
       name.className = 'library-row-name';
-      name.textContent = item.displayPath || item.relativePath;
+      name.textContent = item.name;
       title.appendChild(name);
+      if (item.exists === false) {
+        const missing = document.createElement('span');
+        missing.className = 'library-missing';
+        missing.textContent = '已丢失';
+        title.appendChild(missing);
+      }
 
       const pathLine = document.createElement('div');
       pathLine.className = 'library-row-path';
-      pathLine.textContent = claudeDocPathLabel(item.relativePath);
+      pathLine.textContent = item.path;
 
       const meta = document.createElement('div');
       meta.className = 'library-row-meta';
       const size = document.createElement('span');
-      size.textContent = formatFileSize(item.size);
-      const modified = document.createElement('span');
-      modified.textContent = formatSessionTime(item.modifiedAt);
-      meta.append(size, modified);
+      size.textContent = item.exists === false ? '' : formatFileSize(item.size);
+      meta.appendChild(size);
 
       main.append(title, pathLine, meta);
       row.append(badge, main);
@@ -4515,28 +4691,29 @@ function renderClaudeDocs() {
   els.libraryClaudeList.appendChild(fragment);
 }
 
-function selectClaudeDoc(relativePath) {
-  const item = state.library.claudeDocs.find((entry) => entry.relativePath === relativePath);
+function selectClaudeDoc(filePath) {
+  const item = state.library.claudeDocs.find((entry) => entry.path === filePath);
   if (!item) return;
-  state.library.claudeSelected = relativePath;
+  state.library.claudeSelected = filePath;
+  state.library.editing = null;
   if (els.libraryClaudeList) {
     for (const row of els.libraryClaudeList.querySelectorAll('.library-claude-row')) {
-      row.classList.toggle('selected', row.dataset.relativePath === relativePath);
+      row.classList.toggle('selected', row.dataset.path === filePath);
     }
   }
-  loadClaudeDocPreview(relativePath);
+  loadClaudeDocPreview(filePath);
 }
 
-function cacheClaudePreview(relativePath, preview) {
-  if (!preview || (preview.kind !== 'text' && preview.kind !== 'unsupported')) return;
+function cacheClaudePreview(filePath, preview) {
+  if (!preview || preview.kind !== 'text') return;
   const cache = state.library.claudePreviewCache;
-  cache.delete(relativePath);
-  cache.set(relativePath, preview);
+  cache.delete(filePath);
+  cache.set(filePath, preview);
   while (cache.size > 20) cache.delete(cache.keys().next().value);
 }
 
-async function loadClaudeDocPreview(relativePath) {
-  if (!relativePath) {
+async function loadClaudeDocPreview(filePath) {
+  if (!filePath) {
     state.library.claudePreviewSeq += 1;
     state.library.claudePreviewKey = '';
     state.library.claudePreview = null;
@@ -4544,10 +4721,10 @@ async function loadClaudeDocPreview(relativePath) {
     renderClaudeDocPreview();
     return;
   }
-  const cached = state.library.claudePreviewCache.get(relativePath);
+  const cached = state.library.claudePreviewCache.get(filePath);
   if (cached) {
     state.library.claudePreviewSeq += 1;
-    state.library.claudePreviewKey = relativePath;
+    state.library.claudePreviewKey = filePath;
     state.library.claudePreview = cached;
     state.library.claudePreviewLoading = false;
     renderClaudeDocPreview();
@@ -4555,38 +4732,43 @@ async function loadClaudeDocPreview(relativePath) {
   }
 
   const seq = ++state.library.claudePreviewSeq;
-  state.library.claudePreviewKey = relativePath;
+  state.library.claudePreviewKey = filePath;
   state.library.claudePreview = null;
   state.library.claudePreviewLoading = true;
   renderClaudeDocPreview();
 
   try {
-    const result = await window.desk.previewClaudeDoc(relativePath);
+    const result = await window.desk.readMarkdown(filePath);
     if (
       seq !== state.library.claudePreviewSeq ||
-      state.library.claudePreviewKey !== relativePath
+      state.library.claudePreviewKey !== filePath
     ) {
       return;
     }
     state.library.claudePreviewLoading = false;
     if (!result?.ok) {
-      const error = result?.error || '读取预览失败';
-      state.library.claudePreview = /不存在|移动|丢失/.test(error)
+      const error = result?.error || '读取文件失败';
+      state.library.claudePreview = /不存在|移动|丢失|ENOENT|no such file/i.test(error)
         ? { kind: 'missing' }
         : { kind: 'error', error };
     } else {
-      state.library.claudePreview = result.preview;
-      cacheClaudePreview(relativePath, result.preview);
+      state.library.claudePreview = {
+        kind: 'text',
+        text: result.text,
+        size: result.size,
+        truncated: false,
+      };
+      cacheClaudePreview(filePath, state.library.claudePreview);
     }
   } catch (error) {
     if (
       seq !== state.library.claudePreviewSeq ||
-      state.library.claudePreviewKey !== relativePath
+      state.library.claudePreviewKey !== filePath
     ) {
       return;
     }
     state.library.claudePreviewLoading = false;
-    state.library.claudePreview = { kind: 'error', error: error?.message || '读取预览失败' };
+    state.library.claudePreview = { kind: 'error', error: error?.message || '读取文件失败' };
   }
   if (!els.libraryModal.hidden && state.library.tab === 'claude') renderClaudeDocPreview();
 }
@@ -4595,16 +4777,16 @@ function renderClaudeDocPreview() {
   if (!els.libraryClaudePreview) return;
   els.libraryClaudePreview.innerHTML = '';
   const item = state.library.claudeDocs.find(
-    (entry) => entry.relativePath === state.library.claudeSelected
+    (entry) => entry.path === state.library.claudeSelected
   );
   if (!item) {
     const empty = document.createElement('div');
     empty.className = 'library-preview-empty';
     empty.textContent = state.library.claudeScanned
-      ? '选择左侧文档查看预览'
+      ? '选择左侧文件查看预览'
       : state.library.claudeScanning
-        ? '正在扫描 Claude 配置目录…'
-        : '扫描后选择文档查看预览';
+        ? '正在读取当前会话…'
+        : '打开会话后选择文件查看预览';
     els.libraryClaudePreview.appendChild(empty);
     return;
   }
@@ -4612,44 +4794,38 @@ function renderClaudeDocPreview() {
   const head = document.createElement('div');
   head.className = 'library-preview-head';
   const title = document.createElement('h4');
-  title.textContent = item.name || item.relativePath;
+  title.textContent = item.name;
   const pathLine = document.createElement('div');
   pathLine.className = 'library-preview-path';
-  pathLine.textContent = claudeDocPathLabel(item.relativePath);
+  pathLine.textContent = item.path;
   head.append(title, pathLine);
 
-  const modifiedAt = formatSessionTime(item.modifiedAt);
   const meta = document.createElement('div');
   meta.className = 'library-preview-meta';
-  meta.textContent = [formatFileSize(item.size), modifiedAt && `修改于 ${modifiedAt}`, '只读']
-    .filter(Boolean)
-    .join(' · ');
+  meta.textContent = [formatFileSize(item.size), 'Markdown 可编辑'].filter(Boolean).join(' · ');
 
-  const missing = state.library.claudePreview?.kind === 'missing';
+  const missing = item.exists === false || state.library.claudePreview?.kind === 'missing';
   const actions = document.createElement('div');
   actions.className = 'library-preview-actions';
   actions.append(
     libraryActionButton(
-      '加入对话',
+      '编辑',
       'primary-button small-button',
-      () => addClaudeDocsToChat([item.relativePath]),
-      missing
+      () => {
+        state.library.editing = {
+          path: item.path,
+          text: state.library.claudePreview?.text || '',
+        };
+        renderClaudeDocPreview();
+      },
+      missing || state.library.claudePreview?.kind !== 'text'
     ),
     libraryActionButton(
       '在文件夹中显示',
       'ghost-button small-button',
       async () => {
-        const result = await window.desk.revealClaudeDoc(item.relativePath);
+        const result = await window.desk.openDir(item.dir);
         if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件夹', true);
-      },
-      missing
-    ),
-    libraryActionButton(
-      '用默认程序打开',
-      'ghost-button small-button',
-      async () => {
-        const result = await window.desk.openClaudeDoc(item.relativePath);
-        if (!result?.ok) setLibraryStatus(result?.error || '无法打开文件', true);
       },
       missing
     )
@@ -4659,75 +4835,16 @@ function renderClaudeDocPreview() {
   renderLibraryPreviewBody(els.libraryClaudePreview, state.library.claudePreview, {
     item,
     loading: state.library.claudePreviewLoading,
-    emptyText: '选择左侧文档查看预览',
+    emptyText: '选择左侧文件查看预览',
     missingTitle: '文档已丢失',
-    missingText: '文件可能已被移动或删除，重新扫描可刷新列表。',
+    missingText: '文件可能已被移动或删除，点「刷新」重新读取会话文件。',
+    onSaved: () => {
+      state.library.claudePreviewCache.delete(item.path);
+      state.library.claudePreview = null;
+      loadClaudeDocPreview(item.path);
+    },
+    onCancel: () => renderClaudeDocPreview(),
   });
-}
-
-async function scanClaudeDocuments() {
-  if (state.library.claudeScanning) return;
-  const seq = ++state.library.claudeScanSeq;
-  state.library.claudeScanning = true;
-  state.library.claudeError = '';
-  updateClaudeScanButton();
-  renderClaudeDocs();
-  renderClaudeNote();
-  renderLibraryCounts();
-  if (!els.libraryModal.hidden) setLibraryStatus('正在扫描 Claude 配置目录…');
-
-  try {
-    const result = await window.desk.listClaudeDocs();
-    if (seq !== state.library.claudeScanSeq) return;
-    if (!result?.ok) throw new Error(result?.error || '扫描失败');
-
-    state.library.claudeDocs = Array.isArray(result.items) ? result.items : [];
-    state.library.claudeScanned = true;
-    state.library.claudeScannedAt = Number(result.scannedAt) || Date.now();
-    state.library.claudeRootLabel = result.root || '~/.claude';
-    state.library.claudeRootExists = result.rootExists !== false;
-    state.library.claudeTruncated = Boolean(result.truncated);
-    state.library.claudeSkipped = Number(result.skipped) || 0;
-    state.library.claudeErrors = Number(result.errors) || 0;
-    state.library.claudePreviewCache.clear();
-    state.library.claudePreviewSeq += 1;
-    state.library.claudePreviewKey = '';
-    state.library.claudePreview = null;
-    state.library.claudePreviewLoading = false;
-    if (
-      state.library.claudeSelected &&
-      !state.library.claudeDocs.some(
-        (item) => item.relativePath === state.library.claudeSelected
-      )
-    ) {
-      state.library.claudeSelected = '';
-    }
-    if (!els.libraryModal.hidden) setLibraryStatus(claudeScanSummary(result));
-  } catch (error) {
-    if (seq !== state.library.claudeScanSeq) return;
-    state.library.claudeError = error?.message || '扫描失败';
-    if (!els.libraryModal.hidden) setLibraryStatus(state.library.claudeError, true);
-  } finally {
-    if (seq !== state.library.claudeScanSeq) return;
-    state.library.claudeScanning = false;
-    updateClaudeScanButton();
-    renderLibraryCounts();
-    if (!els.libraryModal.hidden) {
-      if (state.library.tab === 'claude') {
-        renderClaudeDocs();
-        renderClaudeNote();
-        if (state.library.claudeSelected) {
-          if (!state.library.claudePreview) {
-            loadClaudeDocPreview(state.library.claudeSelected);
-          } else {
-            renderClaudeDocPreview();
-          }
-        } else {
-          renderClaudeDocPreview();
-        }
-      }
-    }
-  }
 }
 
 function switchLibraryTab(tab, { force = false } = {}) {
@@ -4745,13 +4862,7 @@ function switchLibraryTab(tab, { force = false } = {}) {
   renderLibrary();
   if (next === 'claude') {
     els.libraryClaudeSearch?.focus();
-    if (
-      state.library.claudeSelected &&
-      !state.library.claudePreview &&
-      !state.library.claudePreviewLoading
-    ) {
-      loadClaudeDocPreview(state.library.claudeSelected);
-    }
+    refreshSessionDocs();
   } else if (next === 'files' && state.library.selectedFileId) {
     loadLibraryFilePreview(state.library.selectedFileId);
   }
@@ -4780,6 +4891,7 @@ async function openLibraryModal() {
   els.usageModal.hidden = true;
   els.settingsModal.hidden = true;
   state.library.snippetEditor = null;
+  state.library.editing = null;
   state.library.preview = null;
   state.library.previewId = '';
   state.library.previewLoading = false;
@@ -4800,13 +4912,7 @@ async function openLibraryModal() {
 
   if (state.library.tab === 'claude') {
     renderLibrary();
-    if (
-      state.library.claudeSelected &&
-      !state.library.claudePreview &&
-      !state.library.claudePreviewLoading
-    ) {
-      loadClaudeDocPreview(state.library.claudeSelected);
-    }
+    refreshSessionDocs();
     return;
   }
 
@@ -4835,6 +4941,7 @@ function closeLibraryModal({ force = false } = {}) {
   state.library.loadSeq += 1;
   state.library.previewSeq += 1;
   state.library.snippetEditor = null;
+  state.library.editing = null;
   state.library.preview = null;
   state.library.previewId = '';
   state.library.previewLoading = false;
@@ -7725,9 +7832,37 @@ async function init() {
     );
   });
 
-  els.sessionList.addEventListener('scroll', closeSessionMenu, { passive: true });
-  window.addEventListener('resize', closeSessionMenu);
-  window.addEventListener('blur', closeSessionMenu);
+  els.dirMenu.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    const group = dirMenuGroup;
+    const action = button.dataset.action;
+    closeDirMenu();
+    if (!group) return;
+    if (action === 'open') {
+      const result = await window.desk.openDir(group.dir);
+      if (!result?.ok) showError(result?.error || '无法打开目录');
+    } else if (action === 'trash') {
+      moveGroupToTrash(group);
+    }
+  });
+
+  els.sessionList.addEventListener(
+    'scroll',
+    () => {
+      closeSessionMenu();
+      closeDirMenu();
+    },
+    { passive: true }
+  );
+  window.addEventListener('resize', () => {
+    closeSessionMenu();
+    closeDirMenu();
+  });
+  window.addEventListener('blur', () => {
+    closeSessionMenu();
+    closeDirMenu();
+  });
 
 
   els.findInput.addEventListener('input', () => runFind(true, false));
@@ -7765,7 +7900,7 @@ async function init() {
   );
   els.libraryFileSearch.addEventListener('input', renderLibraryFiles);
   els.librarySnippetSearch.addEventListener('input', renderLibrarySnippets);
-  els.libraryClaudeScan.addEventListener('click', scanClaudeDocuments);
+  els.libraryClaudeScan.addEventListener('click', refreshSessionDocs);
   els.libraryClaudeSearch.addEventListener('input', () => {
     clearTimeout(claudeSearchTimer);
     claudeSearchTimer = setTimeout(() => {
@@ -7775,14 +7910,14 @@ async function init() {
   });
   els.libraryClaudeList.addEventListener('click', (event) => {
     const row = event.target.closest('.library-claude-row');
-    if (row) selectClaudeDoc(row.dataset.relativePath);
+    if (row) selectClaudeDoc(row.dataset.path);
   });
   els.libraryClaudeList.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const row = event.target.closest('.library-claude-row');
     if (!row) return;
     event.preventDefault();
-    selectClaudeDoc(row.dataset.relativePath);
+    selectClaudeDoc(row.dataset.path);
   });
 
   els.input.addEventListener('input', () => {
@@ -7912,9 +8047,12 @@ async function init() {
     if (!els.sessionMenu.hidden && !event.target.closest('#session-menu')) {
       closeSessionMenu();
     }
+    if (!els.dirMenu.hidden && !event.target.closest('#dir-menu')) {
+      closeDirMenu();
+    }
   });
 
-  for (const tab of document.querySelectorAll('.settings-tab')) {
+  for (const tab of document.querySelectorAll('[data-settings-tab]')) {
     tab.addEventListener('click', () => switchSettingsTab(tab.dataset.settingsTab));
   }
 

@@ -59,6 +59,44 @@ function isLibraryImage(name) {
   return RASTER_IMAGE_EXTENSIONS.has(fileExtension(name));
 }
 
+function isMarkdownName(name) {
+  const ext = fileExtension(name);
+  return ext === 'md' || ext === 'markdown';
+}
+
+/** 从会话消息中提取出现过的 Markdown 文件路径（工具调用和 @引用）。 */
+function collectMarkdownPaths(messages) {
+  const paths = new Set();
+  const add = (value) => {
+    const text = String(value || '')
+      .trim()
+      .replace(/^["'`]+|["'`]+$/g, '');
+    if (text && isMarkdownName(text)) paths.add(text);
+  };
+  const visitText = (text) => {
+    const re = /(?:^|\s)@([^\s"'`<>]+)/g;
+    let match;
+    while ((match = re.exec(String(text || '')))) add(match[1]);
+  };
+  const visitBlock = (block) => {
+    if (!block || typeof block !== 'object') return;
+    if (block.type === 'tool_use') {
+      const input = block.input || {};
+      if (['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(block.name)) {
+        add(input.file_path || input.notebook_path);
+      }
+    } else if (block.type === 'text') {
+      visitText(block.text);
+    }
+  };
+  for (const item of Array.isArray(messages) ? messages : []) {
+    const content = item?.message?.content ?? item?.content;
+    if (typeof content === 'string') visitText(content);
+    else if (Array.isArray(content)) content.forEach(visitBlock);
+  }
+  return [...paths];
+}
+
 function filterLibraryItems(items, query) {
   const list = Array.isArray(items) ? items : [];
   const keyword = String(query || '').trim().toLowerCase();
@@ -213,10 +251,12 @@ function filterClaudeDocs(items, query) {
 }
 
 module.exports = {
+  collectMarkdownPaths,
   filterClaudeDocs,
   filterLibraryItems,
   groupClaudeDocs,
   isLibraryImage,
+  isMarkdownName,
   libraryBadge,
   snippetSummary,
 };

@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('desk', {
   describeFile: (path) => ipcRenderer.invoke('file:describe', { path }),
   pathForFile: (file) => webUtils.getPathForFile(file),
   saveText: (options) => ipcRenderer.invoke('dialog:save-text', options),
+  openDir: (dir) => ipcRenderer.invoke('app:open-dir', { dir }),
+  readMarkdown: (path) => ipcRenderer.invoke('file:read-markdown', { path }),
+  saveMarkdown: (path, content) => ipcRenderer.invoke('file:save-markdown', { path, content }),
 
   // 资料库
   listLibrary: () => ipcRenderer.invoke('library:list'),

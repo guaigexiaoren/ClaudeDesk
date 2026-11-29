@@ -4,10 +4,12 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const {
+  collectMarkdownPaths,
   filterClaudeDocs,
   filterLibraryItems,
   groupClaudeDocs,
   isLibraryImage,
+  isMarkdownName,
   libraryBadge,
   snippetSummary,
 } = require('../renderer/library');
@@ -22,6 +24,31 @@ const ITEMS = [
     content: '请检查边界条件和错误处理',
   },
 ];
+
+test('isMarkdownName 只认 .md/.markdown', () => {
+  assert.equal(isMarkdownName('a.md'), true);
+  assert.equal(isMarkdownName('a.MARKDOWN'), true);
+  assert.equal(isMarkdownName('a.txt'), false);
+});
+
+test('collectMarkdownPaths 提取工具调用和 @引用的 Markdown 路径', () => {
+  const messages = [
+    {
+      message: {
+        content: [
+          { type: 'tool_use', name: 'Read', input: { file_path: '/a/b.md' } },
+          { type: 'tool_use', name: 'Read', input: { file_path: '/a/c.txt' } },
+          { type: 'tool_use', name: 'Write', input: { file_path: '/a/b.md' } },
+          { type: 'tool_use', name: 'Bash', input: { command: 'cat /a/d.md' } },
+        ],
+      },
+    },
+    { message: { content: '看下 @/x/y.md 和 @/x/z.txt' } },
+    { message: { content: [{ type: 'text', text: '@./notes.MD' }] } },
+  ];
+  assert.deepEqual(collectMarkdownPaths(messages), ['/a/b.md', '/x/y.md', './notes.MD']);
+  assert.deepEqual(collectMarkdownPaths(null), []);
+});
 
 test('搜索文件按名称和路径过滤，忽略大小写', () => {
   assert.deepEqual(

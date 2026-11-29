@@ -1760,6 +1760,62 @@ function registerIpc() {
   );
 
   ipcMain.handle(
+    'file:read-markdown',
+    safe(async ({ path: target } = {}) => {
+      const filePath = String(target || '');
+      if (!/\.(md|markdown)$/i.test(filePath)) return { ok: false, error: '只能读取 Markdown 文件' };
+      const stat = await fs.promises.lstat(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink()) return { ok: false, error: '只能读取普通文件' };
+      if (stat.size > 2 * 1024 * 1024) return { ok: false, error: '文件超过 2MB' };
+      return {
+        ok: true,
+        text: await fs.promises.readFile(filePath, 'utf8'),
+        size: stat.size,
+        modifiedAt: stat.mtimeMs,
+      };
+    })
+  );
+
+  ipcMain.handle(
+    'file:save-markdown',
+    safe(async ({ path: target, content } = {}) => {
+      const filePath = String(target || '');
+      if (!/\.(md|markdown)$/i.test(filePath)) return { ok: false, error: '只能保存 Markdown 文件' };
+      const stat = await fs.promises.lstat(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink()) return { ok: false, error: '只能保存普通文件' };
+      const data = String(content ?? '');
+      if (Buffer.byteLength(data, 'utf8') > 2 * 1024 * 1024) {
+        return { ok: false, error: '内容超过 2MB' };
+      }
+      const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        await fs.promises.writeFile(tmp, data, 'utf8');
+        await fs.promises.rename(tmp, filePath);
+      } finally {
+        await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      }
+      return { ok: true, size: Buffer.byteLength(data, 'utf8') };
+    })
+  );
+
+  ipcMain.handle(
+    'app:open-dir',
+    safe(async ({ dir } = {}) => {
+      const target = String(dir || '').trim();
+      if (!target) return { ok: false, error: '缺少目录路径' };
+      let stat = null;
+      try {
+        stat = await fs.promises.stat(target);
+      } catch {
+        return { ok: false, error: '目录不存在' };
+      }
+      if (!stat.isDirectory()) return { ok: false, error: '不是目录' };
+      const error = await shell.openPath(target);
+      return error ? { ok: false, error } : { ok: true };
+    })
+  );
+
+  ipcMain.handle(
     'quick:submit',
     safe(async ({ text } = {}) => {
       const value = String(text || '').trim();
