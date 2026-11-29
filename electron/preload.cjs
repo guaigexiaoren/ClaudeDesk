@@ -33,14 +33,6 @@ contextBridge.exposeInMainWorld('desk', {
   openLibraryItem: (id) => ipcRenderer.invoke('library:open', { id }),
   revealLibraryItem: (id) => ipcRenderer.invoke('library:reveal', { id }),
 
-  // Claude 文档（只读扫描 ~/.claude）
-  listClaudeDocs: () => ipcRenderer.invoke('claude-docs:list'),
-  previewClaudeDoc: (relativePath) =>
-    ipcRenderer.invoke('claude-docs:preview', { relativePath }),
-  openClaudeDoc: (relativePath) => ipcRenderer.invoke('claude-docs:open', { relativePath }),
-  revealClaudeDoc: (relativePath) =>
-    ipcRenderer.invoke('claude-docs:reveal', { relativePath }),
-
   // 快速窗口
   quickSubmit: (text) => ipcRenderer.invoke('quick:submit', { text }),
   hideQuick: () => ipcRenderer.invoke('quick:hide'),

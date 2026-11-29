@@ -26,7 +26,6 @@ const {
   PREVIEW_IMAGE_BYTES,
   PREVIEW_TEXT_BYTES,
 } = require('./library-store');
-const { claudeRoot, resolveInsideRoot, scanClaudeDocs } = require('./claude-docs');
 const { SessionManager } = require('./session');
 const { THEME_BACKGROUNDS } = require('../renderer/theme.js');
 const { resolveAccent } = require('../renderer/accent.js');
@@ -1696,47 +1695,6 @@ function registerIpc() {
       const item = libraryStore.get(String(id || ''));
       if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
       if (!fs.existsSync(item.path)) return { ok: false, error: '原文件已丢失' };
-      shell.showItemInFolder(item.path);
-      return { ok: true };
-    })
-  );
-
-  const claudeDocsRoot = () => claudeRoot(app.getPath('home'), process.env);
-
-  ipcMain.handle(
-    'claude-docs:list',
-    safe(async () => {
-      return { ok: true, ...(await scanClaudeDocs(claudeDocsRoot())) };
-    })
-  );
-
-  ipcMain.handle(
-    'claude-docs:preview',
-    safe(async (payload = {}) => {
-      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
-      return {
-        ok: true,
-        preview: await readLibraryPreview({
-          path: item.path,
-          name: path.basename(item.relativePath),
-        }),
-      };
-    })
-  );
-
-  ipcMain.handle(
-    'claude-docs:open',
-    safe(async (payload = {}) => {
-      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
-      const error = await shell.openPath(item.path);
-      return error ? { ok: false, error } : { ok: true };
-    })
-  );
-
-  ipcMain.handle(
-    'claude-docs:reveal',
-    safe(async (payload = {}) => {
-      const item = await resolveInsideRoot(claudeDocsRoot(), payload?.relativePath);
       shell.showItemInFolder(item.path);
       return { ok: true };
     })
