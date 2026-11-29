@@ -96,6 +96,14 @@ function describeImpact(toolName, input = {}) {
   }
 }
 
+const TITLE_MAX = 140;
+
+/** 授权卡标题只做摘要，完整内容仍在卡片正文里，避免长命令撑满头部。 */
+function clipTitle(value) {
+  const text = String(value || '');
+  return text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX)}…` : text;
+}
+
 function ticketTitle(ticket = {}) {
   if (ticket.kind === 'question') {
     const count = Array.isArray(ticket.questions) ? ticket.questions.length : 0;
@@ -109,14 +117,14 @@ function ticketTitle(ticket = {}) {
   }
   const input = ticket.input || {};
   const command = typeof input.command === 'string' ? input.command.trim() : '';
-  if (command) return `${ticket.toolName || '工具'} · ${command}`;
+  if (command) return `${ticket.toolName || '工具'} · ${clipTitle(command)}`;
   const filePath = filePathOf(input);
   if (filePath) {
     const name = filePath.split(/[\\/]/).pop() || filePath;
     return `${ticket.toolName || '工具'} · ${name}`;
   }
   const pattern = typeof input.pattern === 'string' ? input.pattern.trim() : '';
-  if (pattern) return `${ticket.toolName || '工具'} · ${pattern}`;
+  if (pattern) return `${ticket.toolName || '工具'} · ${clipTitle(pattern)}`;
   return ticket.title || `Claude 想要执行 ${ticket.toolName || '工具'}`;
 }
 

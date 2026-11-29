@@ -192,6 +192,7 @@ const state = {
   toolCards: new Map(),
   toolGroup: null,
   thinkingGroup: null,
+  turnActivity: null,
   conciseMode: true,
   envLoading: false,
   globalRulesLoadedContent: '',
@@ -569,14 +570,83 @@ function appendEl(el, force = false) {
   return el;
 }
 
+function toTimeMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value || ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** 一轮里的思考/工具过程收进一个可折叠容器，结束后只留最终结果。 */
+function ensureTurnActivity() {
+  if (state.turnActivity) return state.turnActivity;
+  const details = document.createElement('details');
+  details.className = 'turn-activity';
+  details.open = true;
+  const summary = document.createElement('summary');
+  summary.textContent = '本轮工作';
+  const body = document.createElement('div');
+  body.className = 'turn-activity-body';
+  details.append(summary, body);
+  appendEl(details);
+  state.turnActivity = { details, summary, body, tools: 0, thinking: 0 };
+  return state.turnActivity;
+}
+
+function appendWorkEl(el) {
+  if (!state.conciseMode) {
+    appendEl(el);
+    return el;
+  }
+  const activity = ensureTurnActivity();
+  activity.body.appendChild(el);
+  scrollToBottom();
+  return el;
+}
+
+function finalizeTurnActivity({ durationMs = 0, collapse = true } = {}) {
+  const activity = state.turnActivity;
+  if (!activity) return;
+  if (activity.body.children.length === 0) {
+    activity.details.remove();
+    state.turnActivity = null;
+    return;
+  }
+  const parts = ['本轮工作'];
+  if (durationMs > 0) parts.push(`用时 ${formatElapsed(durationMs)}`);
+  if (activity.tools > 0) parts.push(`${activity.tools} 次工具`);
+  if (activity.thinking > 0) parts.push(`${activity.thinking} 段思考`);
+  activity.summary.textContent = parts.join(' · ');
+  // 没有最终回答时保持展开，否则工具结果会被一起藏起来。
+  let hasAnswer = false;
+  for (let node = activity.details.nextElementSibling; node; node = node.nextElementSibling) {
+    if (node.querySelector?.('.markdown')) {
+      hasAnswer = true;
+      break;
+    }
+  }
+  if (collapse && hasAnswer) activity.details.open = false;
+  state.turnActivity = null;
+}
+
 /* ---------------- 消息渲染 ---------------- */
 
 function attachmentDataUrl(attachment) {
   return attachment.url || `data:${attachment.mediaType};base64,${attachment.data}`;
 }
 
-function appendUserMessage(text, steer = false, uuid = '', attachments = []) {
+function appendUserMessage(text, steer = false, uuid = '', attachments = [], time = 0) {
   closeToolGroup();
+  if (!steer) finalizeTurnActivity({ collapse: true });
+  const stampMs = toTimeMs(time);
+  const stamp = stampMs ? formatSessionTime(stampMs) : '';
+  const host = state.renderTarget || els.messages;
+  const hasPrior = Boolean(host.querySelector('.msg, .turn-activity, .turn-divider'));
+  if (!steer && stamp && hasPrior) {
+    const divider = document.createElement('div');
+    divider.className = 'turn-divider';
+    divider.textContent = stamp;
+    appendEl(divider);
+  }
   const wrap = document.createElement('div');
   wrap.className = 'msg user';
   const bubble = document.createElement('div');
@@ -609,7 +679,7 @@ function appendUserMessage(text, steer = false, uuid = '', attachments = []) {
     bubble.appendChild(badge);
   }
   wrap.appendChild(bubble);
-  if (uuid) addMessageActions(wrap, uuid);
+  if (uuid) addMessageActions(wrap, uuid, stampMs);
   appendEl(wrap, true);
   return wrap;
 }
@@ -831,10 +901,18 @@ function parseUserContent(content) {
   return { text: textParts.join('\n'), attachments };
 }
 
-function addMessageActions(wrap, uuid) {
+function addMessageActions(wrap, uuid, time = 0) {
   if (!uuid || wrap.querySelector('.msg-actions')) return;
   const actions = document.createElement('span');
   actions.className = 'msg-actions';
+
+  if (time) {
+    const stamp = document.createElement('span');
+    stamp.className = 'msg-time';
+    stamp.textContent = relativeTime(time);
+    stamp.title = formatSessionTime(time);
+    actions.appendChild(stamp);
+  }
 
   const fork = document.createElement('button');
   fork.textContent = '分叉';
@@ -963,12 +1041,10 @@ function ensureThinkingGroup() {
   body.className = 'thinking-group-body';
   details.append(summary, body);
 
-  const wrap = document.createElement('div');
-  wrap.className = 'msg assistant';
-  wrap.appendChild(details);
-  appendEl(wrap);
+  appendWorkEl(details);
+  if (state.turnActivity) state.turnActivity.thinking += 1;
 
-  const group = { details, summary, body, wrap, segments: 0, totalMs: 0 };
+  const group = { details, summary, body, segments: 0, totalMs: 0 };
   state.thinkingGroup = group;
   return group;
 }
@@ -1107,7 +1183,7 @@ function flushThinking() {
   state.thinkingLive = [];
   const group = state.thinkingGroup;
   if (group && group.segments <= 0 && !group.body.textContent.trim()) {
-    group.wrap.remove();
+    group.details.remove();
     state.thinkingGroup = null;
   }
 }
@@ -1127,10 +1203,7 @@ function ensureToolGroup() {
   body.className = 'tool-group-body';
   details.append(summary, body);
 
-  const wrap = document.createElement('div');
-  wrap.className = 'msg assistant';
-  wrap.appendChild(details);
-  appendEl(wrap);
+  appendWorkEl(details);
 
   const group = { details, summary, body, ids: [] };
   state.toolGroup = group;
@@ -1215,6 +1288,7 @@ function appendToolUse(block) {
     const group = ensureToolGroup();
     group.body.appendChild(card);
     group.ids.push(block.id);
+    if (state.turnActivity) state.turnActivity.tools += 1;
     state.toolCards.set(block.id, {
       card,
       status,
@@ -1534,6 +1608,7 @@ function handleResult(message) {
     showError(withContextLimitHint(message.errors.join(' ')));
   }
   state.stopNoticeShown = false;
+  finalizeTurnActivity({ durationMs: message.duration_ms || 0 });
   appendStats(message);
   scheduleTodayUsageRefresh();
   setRunning(false);
@@ -2458,6 +2533,7 @@ function resetConversation() {
   state.toolCards.clear();
   state.toolGroup = null;
   state.thinkingGroup = null;
+  state.turnActivity = null;
   clearPlanDock();
   clearApprovalDock();
   state.planCards.clear();
@@ -5409,11 +5485,11 @@ function renderHistoryRange(messages, sessionId, from, to, renderedUuids) {
     if (item.type === 'user') {
       const content = item.message?.content;
       if (typeof content === 'string') {
-        appendUserMessage(content, false, item.uuid);
+        appendUserMessage(content, false, item.uuid, [], item.timestamp);
       } else if (Array.isArray(content)) {
         const parsed = parseUserContent(content);
         if (parsed.text || parsed.attachments.length > 0) {
-          appendUserMessage(parsed.text, false, item.uuid, parsed.attachments);
+          appendUserMessage(parsed.text, false, item.uuid, parsed.attachments, item.timestamp);
         }
         handleUser(payload);
       } else {
@@ -5463,12 +5539,16 @@ function renderPreCompactMessages(messages, sessionId, listEl, prepend) {
   flushThinking();
   closeToolGroup();
   const fragment = document.createDocumentFragment();
+  const previousActivity = state.turnActivity;
+  state.turnActivity = null;
   state.renderTarget = fragment;
   try {
     renderHistoryRange(messages, sessionId, 0, messages.length);
   } finally {
     state.renderTarget = null;
   }
+  finalizeTurnActivity({ collapse: true });
+  state.turnActivity = previousActivity?.details.isConnected ? previousActivity : null;
   closeToolGroup();
   if (prepend) listEl.prepend(fragment);
   else listEl.appendChild(fragment);
@@ -5587,12 +5667,16 @@ function loadEarlierHistory() {
 
   const previousHeight = els.messages.scrollHeight;
   const fragment = document.createDocumentFragment();
+  const previousActivity = state.turnActivity;
+  state.turnActivity = null;
   state.renderTarget = fragment;
   try {
     renderHistoryRange(view.messages, view.sessionId, from, view.start);
   } finally {
     state.renderTarget = null;
   }
+  finalizeTurnActivity({ collapse: true });
+  state.turnActivity = previousActivity?.details.isConnected ? previousActivity : null;
 
   const preCompact = els.messages.querySelector('.precompact-history');
   const sdkSummary = [...els.messages.querySelectorAll('.compact-summary')].find(
@@ -5622,12 +5706,16 @@ function showSessionLoading() {
 function renderHistoryWindow(messages, sessionId, renderedUuids) {
   const start = historyStartIndex(messages, Math.max(0, messages.length - HISTORY_PAGE));
   const fragment = document.createDocumentFragment();
+  const previousActivity = state.turnActivity;
+  state.turnActivity = null;
   state.renderTarget = fragment;
   try {
     renderHistoryRange(messages, sessionId, start, messages.length, renderedUuids);
   } finally {
     state.renderTarget = null;
   }
+  finalizeTurnActivity({ collapse: true });
+  state.turnActivity = null;
   els.messages.innerHTML = '';
   els.messages.appendChild(fragment);
   state.historyView = { sessionId, messages, start };
@@ -7634,7 +7722,7 @@ async function sendMessage() {
     // 旧回合的 result 可能在 send IPC 返回前到达；这里重新确认新一轮仍在运行
     setRunning(true);
     if (!state.awaitingUser && !state.activityStartedAt) setActivity('等待模型响应…');
-    appendUserMessage(text, steer, result.uuid || '', attachments);
+    appendUserMessage(text, steer, result.uuid || '', attachments, Date.now());
     // 发送期间用户可能又输入了新内容，只清掉本次发送的部分
     if (els.input.value.trim() === text) els.input.value = '';
     const sameAttachments =

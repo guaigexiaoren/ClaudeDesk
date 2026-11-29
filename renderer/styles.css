@@ -1150,6 +1150,84 @@ body.sidebar-collapsed #sidebar {
   color: var(--text);
 }
 
+.msg-actions .msg-time {
+  padding: 2px 5px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 每轮之间的分隔线，带时间，便于区分不同对话 */
+.turn-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 900px;
+  margin: 20px auto 10px;
+  padding: 0 28px;
+  color: var(--faint);
+  font: 11px/1.4 var(--font-mono);
+}
+
+.turn-divider::before,
+.turn-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* 一轮的思考/工具过程：结束后折叠，只留最终回答 */
+.turn-activity {
+  max-width: 900px;
+  margin: 0 auto 14px;
+  padding: 0 28px;
+}
+
+.turn-activity > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.turn-activity > summary::-webkit-details-marker {
+  display: none;
+}
+
+.turn-activity > summary::before {
+  content: '▸';
+  color: var(--faint);
+}
+
+.turn-activity[open] > summary::before {
+  content: '▾';
+}
+
+.turn-activity > summary:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.turn-activity-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.turn-activity-body > .thinking-group,
+.turn-activity-body > .tool-group {
+  margin: 0;
+}
+
 .msg.user .bubble {
   background: var(--panel-3);
   border-radius: 14px 14px 4px 14px;
@@ -3382,6 +3460,10 @@ body.sidebar-collapsed #sidebar {
 }
 
 .ticket-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   margin-top: 4px;
   color: var(--ticket-ink);
   font-size: 15px;
