@@ -147,6 +147,7 @@ const state = {
   sessionId: null,
   sessionActive: false,
   platform: '',
+  homeDir: '',
   // 多会话：key 是后端会话标识，sessionId 是 SDK 会话标识
   activeKey: null,
   startedKeys: new Set(),
@@ -5899,6 +5900,8 @@ async function createSessionInDir(dir) {
 
 async function newSession() {
   resetConversation();
+  // 新建会话不继承当前会话的工作目录，回到系统用户目录。
+  setCwd(state.homeDir || '', false, false);
   els.input.focus();
   refreshSessions();
 }
@@ -8331,6 +8334,7 @@ async function init() {
   if (initial?.ok) {
     state.settings = initial.settings || {};
     state.platform = initial.platform || '';
+    state.homeDir = initial.homeDir || '';
     document.documentElement.dataset.platform = state.platform;
     applyShortcutTip();
     state.conciseMode = initial.settings.conciseMode !== false;
