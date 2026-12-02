@@ -85,6 +85,18 @@ contextBridge.exposeInMainWorld('desk', {
   runScheduleNow: (id) => ipcRenderer.invoke('schedule:run-now', { id }),
   getScheduleRuns: (options = {}) => ipcRenderer.invoke('schedule:runs', options),
 
+  // 会话同步
+  syncStatus: () => ipcRenderer.invoke('sync:status'),
+  syncSaveConfig: (payload) => ipcRenderer.invoke('sync:save-config', payload),
+  syncKeygen: () => ipcRenderer.invoke('sync:keygen'),
+  syncTest: () => ipcRenderer.invoke('sync:test'),
+  syncScan: () => ipcRenderer.invoke('sync:scan'),
+  syncList: (options) => ipcRenderer.invoke('sync:list', options),
+  syncExport: (payload) => ipcRenderer.invoke('sync:export', payload),
+  syncImport: (payload) => ipcRenderer.invoke('sync:import', payload),
+  syncDelete: (sessionIds) => ipcRenderer.invoke('sync:delete', { sessionIds }),
+  syncState: () => ipcRenderer.invoke('sync:state'),
+
   // 事件
   onEvent: subscribe('session:event'),
   onState: subscribe('session:state'),
@@ -98,6 +110,8 @@ contextBridge.exposeInMainWorld('desk', {
   onScheduleChanged: subscribe('schedule:changed'),
   onScheduleRunFinished: subscribe('schedule:run-finished'),
   onScheduleOpenRuns: subscribe('schedule:open-runs'),
+  onSyncProgress: subscribe('sync:progress'),
+  onSyncChanged: subscribe('sync:changed'),
   onNewSession: subscribe('menu:new-session'),
   onPickDirectory: subscribe('menu:pick-directory'),
   onMenuExport: subscribe('menu:export'),

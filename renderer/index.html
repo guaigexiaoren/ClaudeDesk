@@ -386,6 +386,7 @@
           <h3>设置</h3>
           <button class="settings-tab active" data-settings-tab="general">通用</button>
           <button class="settings-tab" data-settings-tab="provider">供应商</button>
+          <button class="settings-tab" data-settings-tab="sync">会话同步</button>
           <button class="settings-tab" data-settings-tab="mcp">MCP</button>
           <button class="settings-tab" data-settings-tab="skills">技能</button>
           <button class="settings-tab" data-settings-tab="env">运行环境</button>
@@ -518,6 +519,85 @@
                   <button type="submit" class="primary-button">保存</button>
                 </div>
               </form>
+            </div>
+
+            <div class="settings-panel" data-settings-panel="sync" hidden>
+              <div class="panel-head">
+                <div>
+                  <h4>会话同步</h4>
+                  <p class="panel-hint">
+                    只同步对话内容和所属项目，不传项目文件。另一台设备请使用相同的 token 和加密密钥。
+                  </p>
+                </div>
+              </div>
+
+              <form id="sync-config-form" class="form-card">
+                <div class="form-grid">
+                  <label>
+                    <span>同步地址</span>
+                    <input id="sync-base-url" type="text" placeholder="http://103.17.119.204/sync.php" spellcheck="false" />
+                  </label>
+                  <label>
+                    <span>Host 头</span>
+                    <input id="sync-host-header" type="text" placeholder="www.boxuelaotou.com" spellcheck="false" />
+                  </label>
+                  <label>
+                    <span>同步令牌</span>
+                    <input id="sync-token" type="password" placeholder="留空表示不修改" autocomplete="off" />
+                  </label>
+                  <label>
+                    <span>加密密钥</span>
+                    <input id="sync-key" type="password" placeholder="留空表示不修改" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="sync-inline">
+                  <label class="sync-check"><input id="sync-allow-http" type="checkbox" /> 允许 HTTP</label>
+                  <label class="sync-check"><input id="sync-encryption" type="checkbox" /> 加密会话内容</label>
+                  <button type="button" id="sync-keygen" class="ghost-button small-button">生成密钥</button>
+                  <button type="button" id="sync-test" class="ghost-button small-button">测试连接</button>
+                  <button type="submit" class="primary-button small-button">保存</button>
+                </div>
+                <p id="sync-config-status" class="panel-hint"></p>
+                <p id="sync-error" class="form-error" hidden></p>
+              </form>
+
+              <div class="sync-quota">
+                <div class="sync-quota-head"><span>空间用量</span><span id="sync-quota-text">—</span></div>
+                <div class="sync-quota-bar"><span id="sync-quota-fill"></span></div>
+              </div>
+
+              <div class="sync-columns">
+                <section>
+                  <div class="panel-head">
+                    <h5>本机会话</h5>
+                    <button id="sync-scan" class="ghost-button small-button" type="button">扫描</button>
+                  </div>
+                  <div id="sync-local-list" class="sync-list"></div>
+                  <div class="sync-inline">
+                    <label class="sync-check"><input id="sync-force" type="checkbox" /> 强制重传</label>
+                    <button id="sync-export" class="primary-button small-button" type="button">导出选中</button>
+                  </div>
+                </section>
+                <section>
+                  <div class="panel-head">
+                    <h5>远程会话</h5>
+                    <button id="sync-refresh" class="ghost-button small-button" type="button">刷新</button>
+                  </div>
+                  <div id="sync-remote-list" class="sync-list"></div>
+                  <div class="sync-inline">
+                    <select id="sync-import-mode" class="form-select">
+                      <option value="original">原样导入（仅查看）</option>
+                      <option value="mapped">映射到本机文件夹（可继续对话）</option>
+                    </select>
+                    <button id="sync-pick-dir" class="ghost-button small-button" type="button">选择文件夹</button>
+                    <button id="sync-import" class="primary-button small-button" type="button">导入选中</button>
+                    <button id="sync-delete" class="ghost-button small-button sync-danger" type="button">删除选中</button>
+                  </div>
+                  <p id="sync-target" class="panel-hint">映射目标：未选择</p>
+                </section>
+              </div>
+
+              <div id="sync-progress" class="sync-progress" hidden><span id="sync-progress-text"></span></div>
             </div>
 
             <div class="settings-panel" data-settings-panel="mcp" hidden>
@@ -1027,6 +1107,42 @@
           <div class="settings-footer">
             <span id="schedule-status" class="library-status" aria-live="polite"></span>
             <button id="schedule-close" class="primary-button" type="button">关闭</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div id="plan-review-modal" class="modal" hidden>
+      <div class="settings-shell plan-review-shell">
+        <section class="settings-content">
+          <header class="library-head plan-review-head">
+            <div class="library-heading">
+              <h4 id="plan-review-title">计划审阅</h4>
+              <p id="plan-review-meta">Claude 提交了一份待批准的计划</p>
+            </div>
+            <div class="library-head-actions">
+              <span id="plan-review-status" class="plan-review-status" hidden></span>
+              <button id="plan-review-close" class="ghost-button small-button" type="button">
+                关闭
+              </button>
+            </div>
+          </header>
+          <div id="plan-review-body" class="plan-review-body markdown"></div>
+          <div id="plan-review-footer" class="plan-review-footer">
+            <label class="plan-review-feedback">
+              <span>需要修改？告诉 Claude 要调整什么（可留空直接批准）</span>
+              <textarea
+                id="plan-review-feedback"
+                rows="2"
+                placeholder="例如：第三步拆成两步，先补测试再改代码"
+              ></textarea>
+            </label>
+            <div class="plan-review-actions">
+              <button id="plan-review-reject" class="ghost-button" type="button">拒绝并修改</button>
+              <button id="plan-review-approve" class="primary-button" type="button">
+                批准并开始实现
+              </button>
+            </div>
           </div>
         </section>
       </div>

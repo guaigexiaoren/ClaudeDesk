@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const { SessionManager } = require('../electron/session');
 
@@ -199,4 +202,84 @@ test('没有活动查询时 interrupt 返回 false', async () => {
   const session = new SessionManager();
   const result = await session.interrupt();
   assert.equal(result.ok, false);
+});
+
+test('新版 ExitPlanMode 从计划文件写入中回填计划正文', async () => {
+  const session = new SessionManager();
+  session._trackPlanWrite({
+    type: 'assistant',
+    message: {
+      content: [
+        {
+          type: 'tool_use',
+          name: 'Write',
+          input: {
+            file_path: '/Users/me/.claude/plans/example.md',
+            content: '# 计划\n1. 改 A\n2. 改 B',
+          },
+        },
+      ],
+    },
+  });
+
+  let request = null;
+  session.on('plan', (payload) => {
+    request = payload;
+  });
+  const pending = session._askPermission('ExitPlanMode', {}, { toolUseID: 'tu-plan' });
+  assert.equal(request.plan, '# 计划\n1. 改 A\n2. 改 B');
+  assert.equal(request.planFilePath, '/Users/me/.claude/plans/example.md');
+
+  session.respondPlan(request.id, 'approve');
+  await pending;
+  assert.equal(session.lastPlanFile, null, '计划结算后清空缓存的计划正文');
+});
+
+test('ExitPlanMode 从计划文件读取最新正文，长度与文件一致', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-plan-'));
+  const plans = path.join(dir, '.claude', 'plans');
+  fs.mkdirSync(plans, { recursive: true });
+  const file = path.join(plans, 'plan.md');
+  const finalPlan = '# 最终计划\n\n1. 第一步\n2. 第二步\n3. 第三步\n';
+  fs.writeFileSync(file, finalPlan);
+
+  const session = new SessionManager();
+  session._trackPlanWrite({
+    type: 'assistant',
+    message: {
+      content: [
+        {
+          type: 'tool_use',
+          name: 'Write',
+          input: { file_path: file, content: '# 旧计划（已过期）' },
+        },
+      ],
+    },
+  });
+
+  let request = null;
+  session.on('plan', (payload) => {
+    request = payload;
+  });
+  const pending = session._askPermission('ExitPlanMode', {}, {});
+  assert.equal(request.plan, finalPlan);
+  assert.equal(request.planFilePath, file);
+
+  session.respondPlan(request.id, 'approve');
+  await pending;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('普通文件写入不会被当成计划文件', async () => {
+  const session = new SessionManager();
+  session._trackPlanWrite({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'tool_use', name: 'Write', input: { file_path: '/tmp/note.md', content: 'x' } },
+        { type: 'tool_use', name: 'Read', input: { file_path: '/Users/me/.claude/plans/a.md' } },
+      ],
+    },
+  });
+  assert.equal(session.lastPlanFile, null);
 });

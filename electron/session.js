@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
 const { withDarwinPath } = require('./platform-path');
 
 /**
@@ -59,6 +60,8 @@ class SessionManager extends EventEmitter {
     this.permissionMode = 'default';
     this.status = 'idle';
     this.pendingPermissions = new Map();
+    // 新版 CLI 的 ExitPlanMode 不再传计划正文，需要从写计划文件的工具调用里补
+    this.lastPlanFile = null;
     this.starting = false;
     this.cancelStart = false;
     this.closedByUser = false;
@@ -196,6 +199,7 @@ class SessionManager extends EventEmitter {
         }
         if (message.type === 'assistant') {
           this.status = 'running';
+          this._trackPlanWrite(message);
         }
         if (message.type === 'result') {
           this.status = 'idle';
@@ -254,6 +258,24 @@ class SessionManager extends EventEmitter {
     return { ok: true, uuid: message.uuid };
   }
 
+  /** 记录 ~/.claude/plans 的计划文件路径与最近一次写入内容。 */
+  _trackPlanWrite(message) {
+    const content = message?.message?.content;
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      if (block?.type !== 'tool_use') continue;
+      const filePath = block.input?.file_path;
+      if (typeof filePath !== 'string') continue;
+      if (!/[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/i.test(filePath)) continue;
+      if (block.name === 'Write' && typeof block.input?.content === 'string') {
+        this.lastPlanFile = { plan: block.input.content, planFilePath: filePath };
+      } else if (block.name === 'Edit' || block.name === 'MultiEdit') {
+        // 计划文件被追加编辑时，路径仍要记住；正文在 ExitPlanMode 时从磁盘读取。
+        this.lastPlanFile = { ...(this.lastPlanFile || {}), planFilePath: filePath };
+      }
+    }
+  }
+
   _askPermission(toolName, input, opts = {}) {
     // 计划模式下普通工具自动允许；AskUserQuestion 仍走问答事件，允许模型先和用户对齐需求。
     // ExitPlanMode 走计划审批，计划模式下的普通工具不打断用户。
@@ -278,12 +300,25 @@ class SessionManager extends EventEmitter {
       }
 
       if (toolName === 'ExitPlanMode') {
+        const captured = this.lastPlanFile || {};
+        const planFilePath = input?.planFilePath || captured.planFilePath || '';
+        let plan =
+          typeof input?.plan === 'string' && input.plan ? input.plan : captured.plan || '';
+        // 计划文件可能在 Write 之后又被 Edit/MultiEdit 修改，直接读磁盘保证长度与文件一致。
+        if (planFilePath) {
+          try {
+            const text = fs.readFileSync(planFilePath, 'utf8');
+            if (text.trim()) plan = text;
+          } catch {
+            // 文件不可读时保留 input/captured 的内容
+          }
+        }
         this.emit('plan', {
           id,
           toolUseId: typeof opts.toolUseID === 'string' ? opts.toolUseID : '',
           toolName,
-          plan: typeof input?.plan === 'string' ? input.plan : '',
-          planFilePath: input?.planFilePath || '',
+          plan,
+          planFilePath,
         });
         return;
       }
@@ -319,6 +354,7 @@ class SessionManager extends EventEmitter {
     const entry = this.pendingPermissions.get(id);
     if (!entry) return { ok: false };
     this.pendingPermissions.delete(id);
+    this.lastPlanFile = null;
 
     if (decision !== 'approve') {
       const note = typeof feedback === 'string' ? feedback.trim() : '';

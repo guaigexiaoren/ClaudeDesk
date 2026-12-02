@@ -2340,6 +2340,7 @@ body.sidebar-collapsed #sidebar {
 .settings-panels {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 20px 24px 8px;
 }
 
@@ -3576,68 +3577,11 @@ body.sidebar-collapsed #sidebar {
   margin-top: 6px;
 }
 
-.ticket-plan {
+.ticket-plan-hint {
   margin-top: 8px;
-  color: var(--ticket-ink);
+  color: var(--ticket-muted);
   font-size: 12.5px;
   line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.ticket-plan h1,
-.ticket-plan h2,
-.ticket-plan h3,
-.ticket-plan h4 {
-  margin: 10px 0 4px;
-  color: var(--ticket-ink);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
-.ticket-plan p {
-  margin: 5px 0;
-}
-
-.ticket-plan ul,
-.ticket-plan ol {
-  margin: 5px 0;
-  padding-left: 18px;
-}
-
-.ticket-plan li {
-  margin: 2px 0;
-}
-
-.ticket-plan code {
-  padding: 1px 4px;
-  border-radius: 2px;
-  background: var(--ticket-paper-2);
-  color: var(--ticket-ink);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.ticket-plan pre {
-  margin: 6px 0;
-  padding: 8px;
-  overflow: auto;
-  border: 1px solid var(--ticket-line);
-  border-radius: 6px;
-  background: var(--ticket-paper-2);
-  color: var(--ticket-ink);
-  font: 11px/1.45 var(--font-mono);
-}
-
-.ticket-plan pre code {
-  padding: 0;
-  background: none;
-}
-
-.ticket-plan blockquote {
-  margin: 6px 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--ticket-line);
-  color: var(--ticket-muted);
 }
 
 .ticket-raw {
@@ -3816,42 +3760,6 @@ body.sidebar-collapsed #sidebar {
   font: 500 11px/1 var(--font-mono);
 }
 
-/* 计划卡内联反馈：反馈输入留在审批卡里，不占用主输入框 */
-.ticket-feedback-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ticket-feedback-input {
-  width: 100%;
-  min-height: 64px;
-  resize: none;
-  padding: 8px 10px;
-  border: 1px solid var(--ticket-line);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.ticket-feedback-input:focus {
-  outline: none;
-  border-color: var(--accent-border);
-}
-
-.ticket-feedback-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.ticket-feedback-buttons .ticket-sign {
-  flex: 0 0 auto;
-  padding: 7px 14px;
-}
 
 .ticket-stamp {
   position: absolute;
@@ -4768,6 +4676,156 @@ body.sidebar-collapsed #sidebar {
   color: var(--yellow);
 }
 
+/* ---------- 计划审阅窗口 ---------- */
+
+.plan-review-shell {
+  width: min(1100px, calc(100vw - 80px));
+  height: min(820px, calc(100vh - 80px));
+}
+
+.plan-review-head {
+  align-items: center;
+}
+
+.plan-review-head .library-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-review-head .library-heading p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-review-status {
+  flex: none;
+  margin-right: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.plan-review-status.approved {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+
+.plan-review-status.rejected {
+  background: color-mix(in srgb, var(--yellow) 16%, transparent);
+  color: var(--yellow);
+}
+
+.plan-review-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 28px 28px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.plan-review-body > :first-child {
+  margin-top: 0;
+}
+
+.plan-review-footer {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.plan-review-feedback {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.plan-review-feedback textarea {
+  width: 100%;
+  min-height: 48px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.plan-review-feedback textarea:focus {
+  border-color: var(--accent-border);
+}
+
+.plan-review-feedback textarea:disabled {
+  opacity: 0.6;
+}
+
+.plan-review-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+.plan-review-record {
+  max-width: 900px;
+  margin: 0 auto 16px;
+  padding: 0 28px;
+}
+
+.plan-review-record-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.plan-review-record-icon {
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.plan-review-record-title {
+  flex: none;
+  font-weight: 600;
+}
+
+.plan-review-record-meta {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.plan-review-record-status {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+}
+
+.plan-review-record-status.approved {
+  color: var(--green);
+}
+
+.plan-review-record-status.rejected {
+  color: var(--yellow);
+}
+
 /* ---------- 顶部栏 ---------- */
 
 .topbar-right {
@@ -4799,9 +4857,7 @@ body.sidebar-collapsed #sidebar {
 }
 
 .inline-approvals .ticket-sheet-head {
-  /* 极端情况下允许表头收缩，保证底部按钮不被裁掉 */
-  flex: 0 1 auto;
-  min-height: 0;
+  flex: none;
   overflow: hidden;
 }
 
@@ -4865,8 +4921,7 @@ body.sidebar-collapsed #sidebar {
 }
 
 .approval-dock .ticket-sheet-head {
-  flex: 0 1 auto;
-  min-height: 0;
+  flex: none;
   overflow: hidden;
 }
 
@@ -5084,3 +5139,29 @@ body.sidebar-collapsed #sidebar {
 :root[data-theme='pure'] .markdown tr:last-child td {
   border-bottom: none;
 }
+
+/* ---------------- 会话同步 ---------------- */
+.sync-inline{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0;min-width:0}
+.sync-check{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+.sync-quota{margin:16px 0 8px}
+.sync-quota-head{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-bottom:6px}
+.sync-quota-bar{height:8px;background:var(--panel-3);border-radius:4px;overflow:hidden}
+#sync-quota-fill{display:block;height:100%;width:0;background:var(--accent);transition:width .2s ease}
+.sync-columns{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;margin-top:16px;min-width:0}
+.sync-columns>section{min-width:0;display:flex;flex-direction:column}
+.sync-inline .form-select{flex:1 1 180px;min-width:0;max-width:100%}
+.sync-list{max-height:320px;overflow-y:auto;overflow-x:hidden;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);min-width:0}
+.sync-group-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;background:var(--panel-3);border-bottom:1px solid var(--border);font-size:12px;font-weight:600;color:var(--text)}
+.sync-group-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sync-group-count{flex:none;font-size:11px;font-weight:400;color:var(--faint)}
+.sync-item{display:flex;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);font-size:13px;cursor:pointer;min-width:0}
+.sync-item:last-child{border-bottom:0}
+.sync-item:hover{background:var(--panel-3)}
+.sync-item input{margin-top:3px;flex:none}
+.sync-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sync-title>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sync-title>span:first-child{color:var(--text)}
+.sync-meta{color:var(--faint);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sync-empty{padding:18px;text-align:center;color:var(--muted);font-size:13px}
+.sync-progress{margin-top:12px;font-size:13px;color:var(--muted)}
+.sync-danger{color:var(--red);border-color:var(--red)}

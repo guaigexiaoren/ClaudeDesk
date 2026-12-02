@@ -71,6 +71,20 @@ const {
   removeSkill,
 } = require('./skills');
 const { evaluateUpdate, pickNewestCommit } = require('./update-check');
+const {
+  assertUuid,
+  scanLocalSessions,
+  buildUpload,
+  decodeDownload,
+  rewriteJsonl,
+  writeImportedSession,
+  encodeProjectDir,
+  generateKeyBase64,
+  parseKeyBase64,
+} = require('./session-sync');
+const { SyncClient } = require('./sync-client');
+const { SyncStore } = require('./sync-config');
+const { randomUUID } = require('node:crypto');
 
 const IS_SMOKE =
   process.argv.includes('--smoke') ||
@@ -117,6 +131,7 @@ let pricingStore = null;
 let libraryStore = null;
 let scheduleStore = null;
 let scheduleManager = null;
+let syncStore = null;
 let usageFile = '';
 // 多个对话可以同时运行：key 由渲染进程生成，每个 key 对应一个独立的会话进程
 const sessions = new Map();
@@ -2051,6 +2066,242 @@ function registerIpc() {
     })
   );
 
+  function getSyncClient() {
+    if (!syncStore) throw new Error('同步模块尚未就绪');
+    const creds = syncStore.getCredentials();
+    const client = new SyncClient({
+      baseUrl: creds.baseUrl,
+      hostHeader: creds.hostHeader,
+      token: creds.token,
+      allowHttp: creds.allowHttp,
+    });
+    // 密钥只要保存过就用于解密；是否加密上传由 encryption 开关在 export 中决定
+    const key = creds.key ? parseKeyBase64(creds.key) : null;
+    return { client, creds, key };
+  }
+
+  function syncProgress(payload) {
+    send('sync:progress', payload);
+  }
+
+  ipcMain.handle(
+    'sync:status',
+    safe(async () => ({
+      ok: true,
+      status: syncStore ? syncStore.status() : { configured: false },
+      state: syncStore ? syncStore.listSessionState() : {},
+    }))
+  );
+
+  ipcMain.handle(
+    'sync:save-config',
+    safe(async (payload = {}) => {
+      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
+      if (payload.key) parseKeyBase64(payload.key);
+      return { ok: true, status: syncStore.saveConfig(payload) };
+    })
+  );
+
+  ipcMain.handle('sync:keygen', safe(async () => ({ ok: true, key: generateKeyBase64() })));
+
+  ipcMain.handle(
+    'sync:test',
+    safe(async () => {
+      const { client } = getSyncClient();
+      const ping = await client.ping();
+      syncStore.setLastCheck(Date.now());
+      return { ok: true, ping };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:scan',
+    safe(async () => {
+      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
+      return {
+        ok: true,
+        sessions: scanLocalSessions(app.getPath('home')),
+        state: syncStore.listSessionState(),
+      };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:list',
+    safe(async (options = {}) => {
+      const { client } = getSyncClient();
+      const data = await client.list({
+        includeDeleted: '1',
+        limit: options.limit || 200,
+        ...(options.projectKey ? { projectKey: options.projectKey } : {}),
+      });
+      return { ok: true, ...data };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:export',
+    safe(async ({ sessionIds = [], force = false } = {}) => {
+      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
+      const { client, creds, key } = getSyncClient();
+      if (creds.encryption && !key) {
+        return { ok: false, error: '已开启加密，但还没有配置同步密钥' };
+      }
+      const uploadKey = creds.encryption ? key : null;
+      const all = scanLocalSessions(app.getPath('home'));
+      const byId = new Map(all.map((session) => [session.sessionId, session]));
+      const ids = sessionIds.length ? sessionIds : all.map((session) => session.sessionId);
+      const results = [];
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
+        const session = byId.get(id);
+        if (!session) {
+          results.push({ sessionId: id, ok: false, error: '本地会话不存在' });
+          continue;
+        }
+        try {
+          syncProgress({
+            phase: 'upload',
+            sessionId: id,
+            index: i,
+            total: ids.length,
+            message: `准备 ${session.title}`,
+          });
+          const built = buildUpload({ file: session.file, session, key: uploadKey });
+          const state = syncStore.getSessionState(id);
+          const meta = {
+            ...built.meta,
+            baseRevision: state?.revision || 0,
+            force: Boolean(force),
+            deviceId: creds.deviceId,
+            appVersion: app.getVersion(),
+          };
+          const uploaded = await client.upload({
+            meta,
+            stored: built.stored,
+            chunkBytes: built.meta.chunkBytes,
+            onProgress: (p) =>
+              syncProgress({
+                phase: 'upload',
+                sessionId: id,
+                index: i,
+                total: ids.length,
+                percent: Math.round((p.index / p.total) * 100),
+                message: `上传 ${session.title}`,
+              }),
+          });
+          syncStore.setSessionState(id, {
+            localSha: meta.rawSha256,
+            remoteSha: meta.rawSha256,
+            revision: uploaded.revision || meta.baseRevision + 1,
+          });
+          results.push({
+            sessionId: id,
+            ok: true,
+            unchanged: Boolean(uploaded.unchanged),
+            revision: uploaded.revision,
+          });
+        } catch (error) {
+          results.push({
+            sessionId: id,
+            ok: false,
+            error: error?.message || String(error),
+            code: error?.code || '',
+            status: error?.status || 0,
+          });
+        }
+      }
+      syncProgress({ phase: 'done', message: '导出完成' });
+      return { ok: true, results };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:import',
+    safe(async ({ sessionId, mode = 'original', targetCwd = '', overwrite = false } = {}) => {
+      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
+      if (!sessionId) return { ok: false, error: '缺少会话 ID' };
+      try {
+        assertUuid(sessionId);
+      } catch {
+        return { ok: false, error: '非法会话 ID' };
+      }
+      const { client, key } = getSyncClient();
+      const metaResp = await client.getMeta(sessionId);
+      const meta = { ...metaResp.session, ...metaResp.blob };
+      syncProgress({ phase: 'download', sessionId, message: '下载会话' });
+      const stored = await client.download(meta, {
+        onProgress: (p) =>
+          syncProgress({
+            phase: 'download',
+            sessionId,
+            percent: Math.round((p.index / p.total) * 100),
+            message: '下载会话',
+          }),
+      });
+      const bundle = decodeDownload({ stored, meta, key });
+      const home = app.getPath('home');
+      const mapped = mode === 'mapped';
+      const target = mapped
+        ? String(targetCwd || '').trim()
+        : String(bundle.cwd || meta.cwd || '').trim();
+      if (!target) {
+        return { ok: false, error: '原样导入需要远程会话记录了 cwd；请改用映射导入' };
+      }
+      const projectKey = encodeProjectDir(target);
+      const nextId = mapped ? randomUUID() : sessionId;
+      const jsonl = mapped
+        ? rewriteJsonl(bundle.jsonl, { fromSessionId: sessionId, toSessionId: nextId, toCwd: target })
+        : bundle.jsonl;
+      const result = writeImportedSession({
+        home,
+        projectKey,
+        sessionId: nextId,
+        jsonl,
+        overwrite: Boolean(overwrite),
+      });
+      if (result.existed && !result.written) {
+        return {
+          ok: false,
+          code: 'exists',
+          error: '本机已存在同 ID 会话，是否覆盖？',
+          sessionId: nextId,
+        };
+      }
+      syncStore.setSessionState(nextId, {
+        remoteSha: meta.rawSha256,
+        revision: meta.revision,
+        localSha: meta.rawSha256,
+      });
+      send('sync:changed', { imported: [{ sessionId: nextId, cwd: target, mode }] });
+      syncProgress({ phase: 'done', sessionId: nextId, message: '导入完成' });
+      return {
+        ok: true,
+        sessionId: nextId,
+        cwd: target,
+        projectKey,
+        mode,
+        file: result.file,
+        rewritten: mapped,
+      };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:delete',
+    safe(async ({ sessionIds = [] } = {}) => {
+      const { client, creds } = getSyncClient();
+      const data = await client.delete(sessionIds, { deviceId: creds.deviceId });
+      for (const id of sessionIds) syncStore.removeSessionState(id);
+      return { ok: true, ...data };
+    })
+  );
+
+  ipcMain.handle(
+    'sync:state',
+    safe(async () => ({ ok: true, state: syncStore ? syncStore.listSessionState() : {} }))
+  );
+
   ipcMain.handle(
     'pricing:status',
     safe(async () => ({
@@ -2508,6 +2759,21 @@ if (!gotLock) {
       notify: notifySchedule,
       onChanged: emitScheduleChanged,
       onRunFinished: (run) => send('schedule:run-finished', { run }),
+    });
+    syncStore = new SyncStore({
+      dir: app.getPath('userData'),
+      encrypt: (value) => {
+        if (!safeStorage.isEncryptionAvailable()) {
+          throw new Error('当前系统不支持安全存储，无法保存同步令牌');
+        }
+        return safeStorage.encryptString(value).toString('base64');
+      },
+      decrypt: (value) => {
+        if (!safeStorage.isEncryptionAvailable()) {
+          throw new Error('当前系统不支持安全存储，无法读取同步令牌');
+        }
+        return safeStorage.decryptString(Buffer.from(value, 'base64'));
+      },
     });
     registerIpc();
     buildMenu();

@@ -1,7 +1,7 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import 'highlight.js/styles/github-dark.css';
-import { buildSessionGroups } from './session-groups.js';
+import { buildSessionGroups, buildSyncLocalGroups } from './session-groups.js';
 import { formatDuration, formatStallLabel, formatSessionTime } from './format.js';
 import {
   collectMarkdownPaths,
@@ -257,6 +257,9 @@ const state = {
   },
   trashSelected: new Set(),
   trashDeleting: false,
+  planReviewTicket: null,
+  planReviewSubmitting: false,
+  planWriteByKey: new Map(),
   schedule: {
     schedules: [],
     runs: [],
@@ -274,6 +277,16 @@ const $ = (id) => document.getElementById(id);
 const els = {
   messages: $('messages'),
   planReview: $('plan-review'),
+  planReviewModal: $('plan-review-modal'),
+  planReviewTitle: $('plan-review-title'),
+  planReviewMeta: $('plan-review-meta'),
+  planReviewStatus: $('plan-review-status'),
+  planReviewClose: $('plan-review-close'),
+  planReviewBody: $('plan-review-body'),
+  planReviewFooter: $('plan-review-footer'),
+  planReviewFeedback: $('plan-review-feedback'),
+  planReviewReject: $('plan-review-reject'),
+  planReviewApprove: $('plan-review-approve'),
   activityBar: $('activity-bar'),
   activityLabel: $('activity-label'),
   activityHint: $('activity-hint'),
@@ -1284,11 +1297,31 @@ function updateToolGroup(group) {
   group.summary.classList.toggle('error', failed > 0);
 }
 
+/** 记录写入 ~/.claude/plans 的计划内容，供历史回放时补全 ExitPlanMode 卡片。 */
+function trackPlanWriteBlock(block) {
+  if (block?.type !== 'tool_use' || block.name !== 'Write') return;
+  const filePath = block.input?.file_path;
+  if (typeof filePath !== 'string') return;
+  if (!/[\\/]\.claude[\\/]plans[\\/][^\\/]+\.md$/i.test(filePath)) return;
+  if (typeof block.input?.content !== 'string') return;
+  state.planWriteByKey.set(state.activeKey, {
+    plan: block.input.content,
+    planFilePath: filePath,
+  });
+}
+
 function appendToolUse(block) {
   if (block?.name === 'ExitPlanMode') {
     closeToolGroup();
     // ticket 模式下实时计划由 onPlan 生成审批卡；历史回放仍创建只读计划卡
     if (state.uiMode === 'ticket' && !state.replaying && !state.renderTarget) return null;
+    const saved = state.planWriteByKey.get(state.activeKey);
+    if (saved && !block.input?.plan) {
+      block = {
+        ...block,
+        input: { ...block.input, plan: saved.plan, planFilePath: saved.planFilePath },
+      };
+    }
     return appendPlanToolCard(block);
   }
   // 同一条 tool_use 重复到达时不重复建卡
@@ -1596,6 +1629,7 @@ function handleAssistant(message) {
       const claimed = !message.parent_tool_use_id && claimThinking(block.thinking);
       if (!claimed) appendThinking(block.thinking);
     } else if (block.type === 'tool_use') {
+      if (!message.parent_tool_use_id) trackPlanWriteBlock(block);
       appendToolUse(block);
     }
   }
@@ -2547,6 +2581,11 @@ function switchSettingsTab(tab) {
     setFormError(els.providerFormError, '');
     if (!state.providersLoaded) refreshProviders();
     refreshPricingStatus();
+  }
+  if (tab === 'sync') {
+    syncShowError('');
+    initSyncPanel();
+    refreshSyncPanel();
   }
   if (tab === 'mcp') {
     setFormError(els.mcpFormError, '');
@@ -6273,6 +6312,7 @@ async function resumeSession(session) {
   const token = ++state.switchToken;
   state.closedKeys.delete(key);
   state.interruptRequested = false;
+  if (!els.planReviewModal.hidden) closePlanReview();
   const dir = session.cwd || state.cwd;
   state.activeKey = key;
   state.sessionId = session.sessionId;
@@ -6560,6 +6600,7 @@ function removeTicket(ticket) {
     ticket.key,
     list.filter((item) => item !== ticket)
   );
+  if (state.planReviewTicket === ticket) closePlanReview();
 }
 
 function ticketResultLabel(ticket, action) {
@@ -6572,7 +6613,10 @@ function expireTicketsForKey(key) {
   const list = state.ticketQueueByKey.get(key) || [];
   const pending = list.filter((ticket) => ticket.status === 'pending');
   if (pending.length === 0) return;
-  for (const ticket of pending) ticket.status = 'expired';
+  for (const ticket of pending) {
+    ticket.status = 'expired';
+    if (state.planReviewTicket === ticket) closePlanReview();
+  }
   state.ticketQueueByKey.set(
     key,
     list.filter((ticket) => ticket.status !== 'expired')
@@ -6774,12 +6818,141 @@ function buildQuestionBody(ticket, body) {
   });
 }
 
+function planStepCount(plan) {
+  return String(plan || '')
+    .split('\n')
+    .filter((line) => /^\s*(\d+[.、]|[-*]\s)/.test(line)).length;
+}
+
+function planReviewMetaText(plan, planFilePath) {
+  const steps = planStepCount(plan);
+  const parts = [];
+  parts.push(steps > 0 ? `${steps} 个步骤` : '待批准计划');
+  parts.push(planFilePath || '未提供计划文件路径');
+  return parts.join(' · ');
+}
+
+function fillPlanReviewWindow({ plan, planFilePath }) {
+  els.planReviewMeta.textContent = planReviewMetaText(plan, planFilePath);
+  els.planReviewMeta.title = planFilePath || '';
+  els.planReviewBody.innerHTML = renderMarkdown(plan || '（计划内容为空）');
+  highlightCode(els.planReviewBody);
+  els.planReviewBody.scrollTop = 0;
+}
+
+function setPlanReviewBusy(busy) {
+  els.planReviewApprove.disabled = busy;
+  els.planReviewReject.disabled = busy;
+  els.planReviewFeedback.disabled = busy;
+  els.planReviewApprove.textContent = busy ? '提交中…' : '批准并开始实现';
+}
+
+function openPlanReview(ticket) {
+  if (!ticket || ticket.kind !== 'plan' || ticket.status !== 'pending') return;
+  state.planReviewTicket = ticket;
+  state.planReviewSubmitting = false;
+  els.planReviewTitle.textContent = '计划审阅';
+  els.planReviewStatus.hidden = true;
+  els.planReviewStatus.className = 'plan-review-status';
+  els.planReviewFooter.hidden = false;
+  els.planReviewFeedback.value = ticket.feedbackDraft || '';
+  setPlanReviewBusy(false);
+  fillPlanReviewWindow(ticket);
+  els.planReviewModal.hidden = false;
+}
+
+function openPlanReviewRecord(record) {
+  if (!record) return;
+  state.planReviewTicket = null;
+  state.planReviewSubmitting = false;
+  els.planReviewTitle.textContent = '计划审阅';
+  els.planReviewStatus.hidden = false;
+  els.planReviewStatus.textContent = record.status === 'approved' ? '已批准' : '已要求修改';
+  els.planReviewStatus.className = `plan-review-status ${record.status}`;
+  els.planReviewFooter.hidden = true;
+  fillPlanReviewWindow(record);
+  els.planReviewModal.hidden = false;
+}
+
+function closePlanReview() {
+  els.planReviewModal.hidden = true;
+  state.planReviewTicket = null;
+  state.planReviewSubmitting = false;
+}
+
+async function submitPlanReview(action) {
+  const ticket = state.planReviewTicket;
+  if (!ticket || state.planReviewSubmitting) return;
+  const snapshot = {
+    plan: ticket.plan,
+    planFilePath: ticket.planFilePath,
+    sessionTitle: ticket.sessionTitle,
+    createdAt: ticket.createdAt,
+    feedback: action === 'reject' ? els.planReviewFeedback.value.trim() : '',
+  };
+  ticket.feedbackDraft = els.planReviewFeedback.value;
+  state.planReviewSubmitting = true;
+  setPlanReviewBusy(true);
+  const result = await submitTicket(ticket, action, null, snapshot.feedback);
+  state.planReviewSubmitting = false;
+  if (result?.ok) {
+    const sameSession = ticket.key === state.activeKey;
+    closePlanReview();
+    if (sameSession) {
+      appendPlanReviewRecord({
+        ...snapshot,
+        status: action === 'approve' ? 'approved' : 'rejected',
+      });
+    }
+    return;
+  }
+  setPlanReviewBusy(false);
+  if (result?.error) showError(result.error);
+}
+
+function appendPlanReviewRecord(record) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg assistant plan-review-record';
+  const card = document.createElement('div');
+  card.className = 'plan-review-record-card';
+  const icon = document.createElement('span');
+  icon.className = 'plan-review-record-icon';
+  icon.textContent = '✳';
+  const title = document.createElement('span');
+  title.className = 'plan-review-record-title';
+  title.textContent = '计划审阅';
+  const meta = document.createElement('span');
+  meta.className = 'plan-review-record-meta';
+  const steps = planStepCount(record.plan);
+  meta.textContent = steps > 0 ? `${steps} 个步骤` : '计划';
+  const status = document.createElement('span');
+  status.className = `plan-review-record-status ${record.status}`;
+  status.textContent = record.status === 'approved' ? '已批准' : '已要求修改';
+  const view = document.createElement('button');
+  view.type = 'button';
+  view.className = 'ghost-button small-button';
+  view.textContent = '查看完整计划';
+  view.disabled = !record.plan;
+  view.addEventListener('click', () => openPlanReviewRecord(record));
+  card.append(icon, title, meta, status, view);
+  wrap.appendChild(card);
+  appendEl(wrap);
+}
+
 function buildPlanBody(ticket, body) {
-  const section1 = ticketSection('01', '计划', '正文');
-  const plan = document.createElement('div');
-  plan.className = 'ticket-plan markdown';
-  plan.innerHTML = renderMarkdown(ticket.plan || '');
-  section1.appendChild(plan);
+  const section1 = ticketSection('01', '计划', '独立审阅');
+  const hint = document.createElement('div');
+  hint.className = 'ticket-plan-hint';
+  const steps = planStepCount(ticket.plan);
+  hint.textContent = ticket.plan
+    ? `计划共 ${steps || '若干'} 个步骤，全文将在独立审阅窗口中显示。`
+    : '未能读取计划正文，请查看计划文件或原始请求。';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'ghost-button small-button';
+  open.textContent = '打开计划审阅';
+  open.addEventListener('click', () => openPlanReview(ticket));
+  section1.append(hint, open);
   body.appendChild(section1);
 
   const section2 = ticketSection('02', '计划文件', '路径');
@@ -6870,91 +7043,13 @@ function buildPlanActions(ticket, sheet, actions) {
   actions.replaceChildren();
   const buttons = document.createElement('div');
   buttons.className = 'ticket-buttons';
-  const reject = document.createElement('button');
-  reject.type = 'button';
-  reject.className = 'ticket-reject';
-  reject.textContent = '拒绝并修改';
-  reject.addEventListener('click', () => openPlanFeedback(ticket, sheet, actions));
-
-  const approve = document.createElement('button');
-  approve.type = 'button';
-  approve.className = 'ticket-sign';
-  approve.append('批准计划');
-  const kbd = document.createElement('kbd');
-  kbd.textContent = 'Enter';
-  approve.appendChild(kbd);
-  approve.addEventListener('click', () => submitTicket(ticket, 'approve', sheet));
-
-  buttons.append(reject, approve);
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'ticket-sign';
+  open.textContent = '打开计划审阅';
+  open.addEventListener('click', () => openPlanReview(ticket));
+  buttons.append(open);
   actions.appendChild(buttons);
-}
-
-/** 计划拒绝反馈：输入框直接长在审批卡里，不占用主聊天输入框。 */
-function openPlanFeedback(ticket, sheet, actions) {
-  if (!ticket || ticket.kind !== 'plan' || ticket.status !== 'pending') return;
-  ticket.feedbackOpen = true;
-  actions.replaceChildren();
-
-  const editor = document.createElement('div');
-  editor.className = 'ticket-feedback-editor';
-  const input = document.createElement('textarea');
-  input.className = 'ticket-feedback-input';
-  input.rows = 3;
-  input.placeholder = '告诉 Claude 想怎么改（Enter 提交，Shift+Enter 换行）';
-  input.value = ticket.feedbackDraft || '';
-  input.addEventListener('input', () => {
-    ticket.feedbackDraft = input.value;
-  });
-  input.addEventListener('keydown', (event) => {
-    if (event.isComposing) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      closePlanFeedback(ticket, sheet, actions);
-      return;
-    }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      event.stopPropagation();
-      submitPlanFeedback(ticket, sheet, actions);
-    }
-  });
-
-  const row = document.createElement('div');
-  row.className = 'ticket-feedback-buttons';
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.className = 'ticket-reject';
-  cancel.textContent = '取消';
-  cancel.addEventListener('click', () => closePlanFeedback(ticket, sheet, actions));
-  const submit = document.createElement('button');
-  submit.type = 'button';
-  submit.className = 'ticket-sign';
-  submit.textContent = '提交反馈';
-  submit.addEventListener('click', () => submitPlanFeedback(ticket, sheet, actions));
-  row.append(cancel, submit);
-
-  editor.append(input, row);
-  actions.appendChild(editor);
-  input.focus();
-  try {
-    input.setSelectionRange(input.value.length, input.value.length);
-  } catch {
-    /* 忽略 */
-  }
-}
-
-function closePlanFeedback(ticket, sheet, actions) {
-  ticket.feedbackOpen = false;
-  buildPlanActions(ticket, sheet, actions);
-  actions.querySelector('.ticket-reject')?.focus();
-}
-
-function submitPlanFeedback(ticket, sheet, actions) {
-  const input = actions.querySelector('.ticket-feedback-input');
-  ticket.feedbackDraft = input ? input.value : ticket.feedbackDraft || '';
-  ticket.feedbackOpen = false;
-  submitTicket(ticket, 'reject', sheet, ticket.feedbackDraft.trim());
 }
 
 function buildTicketSheet(ticket) {
@@ -6997,15 +7092,6 @@ function buildTicketSheet(ticket) {
   else buildPlanActions(ticket, sheet, actions);
 
   sheet.append(head, body, actions);
-  if (ticket.kind === 'plan' && ticket.feedbackOpen) {
-    openPlanFeedback(ticket, sheet, actions);
-    requestAnimationFrame(() => {
-      const input = actions.querySelector('.ticket-feedback-input');
-      if (input && (!document.activeElement || document.activeElement === document.body)) {
-        input.focus();
-      }
-    });
-  }
   sheet.addEventListener('keydown', (event) => {
     // 按钮/输入框上的 Enter 交给原生行为，避免被卡片级“批准”快捷键劫持
     if (event.target.closest('textarea, input, select, button, a')) return;
@@ -7134,6 +7220,7 @@ async function submitTicket(ticket, action, sheet, feedback = '') {
   renderApprovals(key);
   renderSessionGroups();
   state.ticketSubmitting = null;
+  return result;
 }
 
 function onSendClick() {
@@ -7681,14 +7768,15 @@ function handlePlan(key, request) {
   state.pendingPlans.set(planKey, pendingRecord);
 
   if (state.uiMode === 'ticket') {
-    openTicket(
+    const ticket = buildPlanTicket({
       key,
-      buildPlanTicket({
-        key,
-        request,
-        sessionTitle: sessionTitleFor(key),
-      })
-    );
+      request,
+      sessionTitle: sessionTitleFor(key),
+    });
+    openTicket(key, ticket);
+    if (key === state.activeKey && !state.replaying && !state.renderTarget) {
+      openPlanReview(ticket);
+    }
     return;
   }
 
@@ -8327,6 +8415,308 @@ async function pickDirectoryAndOpen() {
   createSessionInDir(picked.path);
 }
 
+/* ---------------- 会话同步 ---------------- */
+
+let syncPanelReady = false;
+let syncTargetCwd = '';
+
+function syncEsc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[c]));
+}
+
+function syncFmtBytes(value) {
+  const n = Number(value) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function syncShowError(text) {
+  const el = document.getElementById('sync-error');
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
+}
+
+function syncUpdateQuota(used, limit) {
+  const fill = document.getElementById('sync-quota-fill');
+  const text = document.getElementById('sync-quota-text');
+  if (!fill || !text) return;
+  const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+  fill.style.width = `${pct.toFixed(1)}%`;
+  text.textContent = `${syncFmtBytes(used)} / ${syncFmtBytes(limit)}`;
+}
+
+function renderSyncLocal(sessions, state) {
+  const box = document.getElementById('sync-local-list');
+  if (!box) return;
+  if (!sessions.length) {
+    box.innerHTML = '<div class="sync-empty">没有找到本机会话</div>';
+    return;
+  }
+  box.innerHTML = buildSyncLocalGroups(sessions)
+    .map(
+      (group) => `<div class="sync-group-head" title="${syncEsc(group.key)}">
+        <span class="sync-group-name">${syncEsc(group.name)}</span>
+        <span class="sync-group-count">${group.sessions.length} 个</span>
+      </div>
+      ${group.sessions
+        .map((session) => {
+          const synced = state && state[session.sessionId];
+          return `<label class="sync-item">
+        <input type="checkbox" data-sync-local="${syncEsc(session.sessionId)}" />
+        <span class="sync-title">
+          <span>${syncEsc(session.title || '未命名会话')}</span>
+          <span class="sync-meta">${syncEsc(session.cwd || '')} · ${syncFmtBytes(session.size)} · ${synced ? '已同步' : '未同步'}</span>
+        </span>
+      </label>`;
+        })
+        .join('')}`
+    )
+    .join('');
+}
+
+function renderSyncRemote(sessions, deleted) {
+  const box = document.getElementById('sync-remote-list');
+  if (!box) return;
+  const items = sessions.map(
+    (session) => `<label class="sync-item">
+      <input type="checkbox" data-sync-remote="${syncEsc(session.sessionId)}" />
+      <span class="sync-title">
+        <span>${syncEsc(session.title || session.sessionId)}</span>
+        <span class="sync-meta">${syncEsc(session.cwd || '')} · ${syncFmtBytes(session.storedSize)} · rev ${syncEsc(session.revision)}</span>
+      </span>
+    </label>`
+  );
+  if (deleted && deleted.length) {
+    items.push(`<div class="sync-empty">已删除（墓碑）：${deleted.length} 个，另一台导出时不会复活</div>`);
+  }
+  box.innerHTML = items.length ? items.join('') : '<div class="sync-empty">远程还没有会话</div>';
+}
+
+async function refreshSyncPanel() {
+  const statusEl = document.getElementById('sync-config-status');
+  if (!statusEl) return;
+  try {
+    const res = await window.desk.syncStatus();
+    if (!res?.ok) return;
+    const st = res.status || {};
+    document.getElementById('sync-base-url').value = st.baseUrl || '';
+    document.getElementById('sync-host-header').value = st.hostHeader || '';
+    document.getElementById('sync-allow-http').checked = Boolean(st.allowHttp);
+    document.getElementById('sync-encryption').checked = Boolean(st.encryption);
+    statusEl.textContent = st.configured
+      ? `已配置：${st.baseUrl}${st.hasToken ? ' · 有令牌' : ' · 缺少令牌'}${st.hasKey ? ' · 有密钥' : ''}`
+      : '尚未配置';
+    if (!st.configured) return;
+    try {
+      const list = await window.desk.syncList({});
+      if (list?.ok) {
+        syncUpdateQuota(list.quota?.usedBytes || 0, list.quota?.limitBytes || 0);
+        renderSyncRemote(list.sessions || [], list.deleted || []);
+      }
+    } catch (error) {
+      syncShowError(error?.message || String(error));
+    }
+  } catch (error) {
+    syncShowError(error?.message || String(error));
+  }
+}
+
+function initSyncPanel() {
+  if (syncPanelReady) return;
+  syncPanelReady = true;
+  const el = (id) => document.getElementById(id);
+
+  el('sync-config-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    syncShowError('');
+    try {
+      const payload = {
+        baseUrl: el('sync-base-url').value.trim(),
+        hostHeader: el('sync-host-header').value.trim(),
+        allowHttp: el('sync-allow-http').checked,
+        encryption: el('sync-encryption').checked,
+      };
+      const token = el('sync-token').value;
+      if (token) payload.token = token;
+      const key = el('sync-key').value;
+      if (key) payload.key = key;
+      const res = await window.desk.syncSaveConfig(payload);
+      if (!res?.ok) throw new Error(res?.error || '保存失败');
+      el('sync-token').value = '';
+      el('sync-key').value = '';
+      el('sync-config-status').textContent = '已保存';
+      refreshSyncPanel();
+    } catch (error) {
+      syncShowError(error?.message || String(error));
+    }
+  });
+
+  el('sync-keygen').addEventListener('click', async () => {
+    try {
+      const res = await window.desk.syncKeygen();
+      if (!res?.ok) throw new Error(res?.error || '生成失败');
+      const input = el('sync-key');
+      input.type = 'text';
+      input.value = res.key;
+      try {
+        await navigator.clipboard.writeText(res.key);
+        el('sync-config-status').textContent = '已生成密钥并复制，请保存到另一台设备';
+      } catch {
+        el('sync-config-status').textContent = '已生成密钥，请复制保存并配置到另一台设备';
+      }
+    } catch (error) {
+      syncShowError(error?.message || String(error));
+    }
+  });
+
+  el('sync-test').addEventListener('click', async () => {
+    el('sync-config-status').textContent = '测试中…';
+    try {
+      const res = await window.desk.syncTest();
+      if (!res?.ok) throw new Error(res?.error || '连接失败');
+      const ping = res.ping || {};
+      el('sync-config-status').textContent = `连接成功 · ${ping.storage || 'files'} · 已用 ${syncFmtBytes(ping.usedBytes)} / ${syncFmtBytes(ping.limitBytes)}`;
+      syncUpdateQuota(ping.usedBytes || 0, ping.limitBytes || 0);
+    } catch (error) {
+      el('sync-config-status').textContent = '连接失败';
+      syncShowError(error?.message || String(error));
+    }
+  });
+
+  el('sync-scan').addEventListener('click', async () => {
+    const box = el('sync-local-list');
+    box.innerHTML = '<div class="sync-empty">扫描中…</div>';
+    try {
+      const res = await window.desk.syncScan();
+      if (!res?.ok) throw new Error(res?.error || '扫描失败');
+      renderSyncLocal(res.sessions || [], res.state || {});
+    } catch (error) {
+      syncShowError(error?.message || String(error));
+    }
+  });
+
+  el('sync-refresh').addEventListener('click', async () => {
+    const box = el('sync-remote-list');
+    box.innerHTML = '<div class="sync-empty">加载中…</div>';
+    try {
+      const res = await window.desk.syncList({});
+      if (!res?.ok) throw new Error(res?.error || '加载失败');
+      renderSyncRemote(res.sessions || [], res.deleted || []);
+      syncUpdateQuota(res.quota?.usedBytes || 0, res.quota?.limitBytes || 0);
+    } catch (error) {
+      syncShowError(error?.message || String(error));
+    }
+  });
+
+  el('sync-export').addEventListener('click', async () => {
+    const ids = Array.from(document.querySelectorAll('[data-sync-local]:checked')).map(
+      (node) => node.dataset.syncLocal
+    );
+    if (!ids.length) {
+      syncShowError('请先勾选要导出的本机会话');
+      return;
+    }
+    syncShowError('');
+    const res = await window.desk.syncExport({ sessionIds: ids, force: el('sync-force').checked });
+    if (!res?.ok) {
+      syncShowError(res?.error || '导出失败');
+      return;
+    }
+    const failed = (res.results || []).filter((item) => !item.ok);
+    const okCount = (res.results || []).length - failed.length;
+    el('sync-config-status').textContent = `导出完成：成功 ${okCount} / ${(res.results || []).length}`;
+    if (failed.length) syncShowError(failed.map((item) => `${item.sessionId}: ${item.error}`).join('\n'));
+    el('sync-refresh').click();
+    window.desk.syncScan().then((result) => {
+      if (result?.ok) renderSyncLocal(result.sessions || [], result.state || {});
+    });
+  });
+
+  el('sync-delete').addEventListener('click', async () => {
+    const ids = Array.from(document.querySelectorAll('[data-sync-remote]:checked')).map(
+      (node) => node.dataset.syncRemote
+    );
+    if (!ids.length) {
+      syncShowError('请先勾选要删除的远程会话');
+      return;
+    }
+    if (!window.confirm(`确定删除选中的 ${ids.length} 个远程会话？删除后另一台导出时不会复活。`)) return;
+    const res = await window.desk.syncDelete(ids);
+    if (!res?.ok) {
+      syncShowError(res?.error || '删除失败');
+      return;
+    }
+    el('sync-config-status').textContent = `已删除 ${res.deleted || 0} 个`;
+    el('sync-refresh').click();
+  });
+
+  el('sync-pick-dir').addEventListener('click', async () => {
+    const picked = await window.desk.pickDirectory();
+    if (picked?.ok && picked.path) {
+      syncTargetCwd = picked.path;
+      el('sync-target').textContent = `映射目标：${picked.path}`;
+    }
+  });
+
+  el('sync-import').addEventListener('click', async () => {
+    const ids = Array.from(document.querySelectorAll('[data-sync-remote]:checked')).map(
+      (node) => node.dataset.syncRemote
+    );
+    if (!ids.length) {
+      syncShowError('请先勾选要导入的远程会话');
+      return;
+    }
+    const mode = el('sync-import-mode').value;
+    if (mode === 'mapped' && !syncTargetCwd) {
+      syncShowError('映射导入需要先选择本机文件夹');
+      return;
+    }
+    syncShowError('');
+    let ok = 0;
+    for (const id of ids) {
+      let res = await window.desk.syncImport({ sessionId: id, mode, targetCwd: syncTargetCwd });
+      if (res && res.code === 'exists' && window.confirm('本机已存在同 ID 会话，是否覆盖？')) {
+        res = await window.desk.syncImport({
+          sessionId: id,
+          mode,
+          targetCwd: syncTargetCwd,
+          overwrite: true,
+        });
+      }
+      if (res?.ok) ok += 1;
+      else syncShowError(res?.error || '导入失败');
+    }
+    el('sync-config-status').textContent = `导入完成：${ok} / ${ids.length}`;
+    if (ok) {
+      window.desk.syncScan().then((result) => {
+        if (result?.ok) renderSyncLocal(result.sessions || [], result.state || {});
+      });
+      refreshSessions(true);
+    }
+  });
+
+  window.desk.onSyncProgress((payload) => {
+    const box = el('sync-progress');
+    const text = el('sync-progress-text');
+    if (!box || !text) return;
+    box.hidden = false;
+    text.textContent = `${payload.phase || ''} ${payload.percent != null ? `${payload.percent}%` : ''} ${payload.message || ''}`.trim();
+  });
+
+  window.desk.onSyncChanged(() => {
+    refreshSessions(true);
+  });
+}
+
 /* ---------------- 初始化 ---------------- */
 
 async function init() {
@@ -8546,6 +8936,15 @@ async function init() {
   els.trashDeleteSelected.addEventListener('click', deleteSelectedFromTrash);
   els.trashClearAll.addEventListener('click', clearAllTrash);
 
+  els.planReviewClose.addEventListener('click', closePlanReview);
+  els.planReviewModal.addEventListener('click', (event) => {
+    if (event.target === els.planReviewModal) closePlanReview();
+  });
+  els.planReviewApprove.addEventListener('click', () => submitPlanReview('approve'));
+  els.planReviewReject.addEventListener('click', () => submitPlanReview('reject'));
+  els.planReviewFeedback.addEventListener('input', () => {
+    if (state.planReviewTicket) state.planReviewTicket.feedbackDraft = els.planReviewFeedback.value;
+  });
   els.openLibrary.addEventListener('click', openLibraryModal);
   els.openSchedule.addEventListener('click', () => openScheduleModal());
   els.scheduleClose.addEventListener('click', closeScheduleModal);
@@ -8678,6 +9077,10 @@ async function init() {
       return;
     }
     if (event.key !== 'Escape') return;
+    if (!els.planReviewModal.hidden) {
+      closePlanReview();
+      return;
+    }
     if (!els.trashModal.hidden) {
       closeTrashModal();
       return;
@@ -8777,6 +9180,8 @@ async function init() {
     refreshMcp();
     refreshEnvStatus();
     loadGlobalRules();
+    initSyncPanel();
+    refreshSyncPanel();
   });
   els.checkUpdate.addEventListener('click', () => checkForUpdates(true));
   els.mcpRefresh.addEventListener('click', refreshMcp);

@@ -68,4 +68,34 @@ function buildSessionGroups(sessions, trash, currentDir, options = {}) {
   ];
 }
 
-module.exports = { buildSessionGroups };
+/**
+ * 把同步面板的本机会话按工作目录分组。
+ *
+ * @param {Array<{sessionId:string,cwd?:string,projectKey?:string,mtimeMs?:number}>} sessions
+ * @returns {Array<{key:string,name:string,latest:number,sessions:Array}>}
+ */
+function buildSyncLocalGroups(sessions) {
+  const groups = new Map();
+  const orderTime = (session) => Number(session.mtimeMs) || 0;
+
+  for (const session of sessions || []) {
+    const key =
+      String(session.cwd || '').trim() ||
+      String(session.projectKey || '').trim() ||
+      '(未知目录)';
+    if (!groups.has(key)) groups.set(key, { key, sessions: [], latest: 0 });
+    const group = groups.get(key);
+    group.sessions.push(session);
+    group.latest = Math.max(group.latest, orderTime(session));
+  }
+
+  return [...groups.values()]
+    .map((group) => ({
+      ...group,
+      sessions: group.sessions.sort((a, b) => orderTime(b) - orderTime(a)),
+      name: group.key.split(/[\\/]/).filter(Boolean).pop() || group.key,
+    }))
+    .sort((a, b) => b.latest - a.latest || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+module.exports = { buildSessionGroups, buildSyncLocalGroups };
