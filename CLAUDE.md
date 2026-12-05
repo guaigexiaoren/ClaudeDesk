@@ -17,7 +17,7 @@ ClaudeDesk 是 Claude Code 的桌面图形客户端：Electron 45 + esbuild + `@
 npm install
 npm start                  # 开发运行；prestart 会先执行 build:renderer
 npm run build:renderer     # esbuild 构建 bundle.js / bundle.css / highlight.bundle.js
-npm test                   # node --test，共 154 项单元测试
+npm test                   # node --test，共 155 项单元测试
 node --test tests/format.test.js                                     # 只跑一个测试文件
 node --test --test-name-pattern="关键词" tests/session-groups.test.js  # 只跑匹配的用例
 node tools/e2e-session.js  # 端到端冒烟：真实拉起 Claude（会消耗少量额度）

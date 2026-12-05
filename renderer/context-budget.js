@@ -144,4 +144,16 @@ function buildContextRing(raw) {
   };
 }
 
-module.exports = { buildContextRing, formatTokenShort };
+function buildContextTip(ring) {
+  if (!ring) return null;
+  return {
+    head: `上下文 ${Math.round(ring.percent)}% · ${formatTokenShort(ring.usedTokens)} / ${formatTokenShort(ring.maxTokens)}`,
+    rows: ring.buckets.map((bucket) => ({
+      label: bucket.label,
+      colorVar: bucket.colorVar,
+      value: `${formatTokenShort(bucket.tokens)} · ${bucket.share}%`,
+    })),
+  };
+}
+
+module.exports = { buildContextRing, buildContextTip, formatTokenShort };

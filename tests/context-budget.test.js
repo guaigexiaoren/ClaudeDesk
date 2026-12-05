@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { buildContextRing, formatTokenShort } = require('../renderer/context-budget');
+const { buildContextRing, buildContextTip, formatTokenShort } = require('../renderer/context-budget');
 
 test('无数据或上限无效时返回 null', () => {
   assert.equal(buildContextRing(null), null);
@@ -137,6 +137,25 @@ test('缺少 percentage 时用总量/上限计算', () => {
     categories: [{ id: 'messages', tokens: 100000, kind: 'used' }],
   });
   assert.equal(result.percent, 50);
+});
+
+test('悬停提示包含总量和每类数字', () => {
+  const ring = buildContextRing({
+    maxTokens: 200000,
+    totalTokens: 100000,
+    percentage: 50,
+    categories: [
+      { id: 'system_prompt', tokens: 8000, kind: 'used' },
+      { id: 'messages', tokens: 92000, kind: 'used' },
+    ],
+  });
+  const tip = buildContextTip(ring);
+  assert.equal(tip.head, '上下文 50% · 100K / 200K');
+  assert.deepEqual(
+    tip.rows.map((row) => `${row.label} ${row.value}`),
+    ['系统 8K · 8%', '对话 92K · 92%']
+  );
+  assert.equal(buildContextTip(null), null);
 });
 
 test('formatTokenShort', () => {

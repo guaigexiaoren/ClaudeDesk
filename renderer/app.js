@@ -4,7 +4,7 @@ import 'highlight.js/styles/github-dark.css';
 import { buildSessionGroups } from './session-groups.js';
 import { formatDuration, formatStallLabel, formatSessionTime } from './format.js';
 import { createDraftStore } from './composer-drafts.js';
-import { buildContextRing } from './context-budget.js';
+import { buildContextRing, buildContextTip } from './context-budget.js';
 import {
   ticketTitle,
   buildPermissionTicket,
@@ -262,6 +262,7 @@ const els = {
   attach: $('attach'),
   contextBudget: $('context-budget'),
   contextBudgetSegments: $('context-budget-segments'),
+  contextBudgetTip: $('context-budget-tip'),
   input: $('input'),
   send: $('send'),
   stop: $('stop'),
@@ -1624,6 +1625,7 @@ let contextUsageFetchedAt = 0;
 let contextUsageInFlight = false;
 let contextUsageQueued = false;
 let contextUsageTimer = null;
+let contextBudgetView = null;
 
 function renderContextBudget() {
   const button = els.contextBudget;
@@ -1632,6 +1634,8 @@ function renderContextBudget() {
   const key = state.activeKey;
   if (!key || !state.startedKeys.has(key)) {
     button.hidden = true;
+    contextBudgetView = null;
+    hideContextBudgetTip();
     layer.replaceChildren();
     return;
   }
@@ -1640,14 +1644,17 @@ function renderContextBudget() {
   button.hidden = false;
   if (!ring) {
     button.dataset.state = usage === undefined && contextUsageInFlight ? 'loading' : 'unavailable';
-    button.title = contextUsageInFlight ? '正在读取上下文…' : '上下文用量暂不可用';
-    button.setAttribute('aria-label', button.title);
+    const label = contextUsageInFlight ? '正在读取上下文…' : '上下文用量暂不可用';
+    button.setAttribute('aria-label', label);
+    contextBudgetView = null;
+    hideContextBudgetTip();
     layer.replaceChildren();
     return;
   }
   button.dataset.state = 'ok';
-  button.title = ring.tooltip;
   button.setAttribute('aria-label', ring.tooltip);
+  contextBudgetView = ring;
+  if (els.contextBudgetTip && !els.contextBudgetTip.hidden) showContextBudgetTip();
   layer.replaceChildren();
   for (const segment of ring.segments) {
     const circle = document.createElementNS(SVG_NS, 'circle');
@@ -1666,6 +1673,47 @@ function renderContextBudget() {
     circle.style.stroke = `var(${segment.colorVar})`;
     layer.appendChild(circle);
   }
+}
+
+function showContextBudgetTip() {
+  const button = els.contextBudget;
+  const tipEl = els.contextBudgetTip;
+  if (!button || !tipEl || button.hidden) return;
+  const data = contextBudgetView ? buildContextTip(contextBudgetView) : null;
+  if (!data) return;
+  tipEl.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'context-budget-tip-head';
+  head.textContent = data.head;
+  tipEl.appendChild(head);
+  for (const row of data.rows) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'context-budget-tip-row';
+    const dot = document.createElement('span');
+    dot.className = 'context-budget-tip-dot';
+    dot.style.background = `var(${row.colorVar})`;
+    const label = document.createElement('span');
+    label.className = 'context-budget-tip-label';
+    label.textContent = row.label;
+    const value = document.createElement('span');
+    value.className = 'context-budget-tip-value';
+    value.textContent = row.value;
+    rowEl.append(dot, label, value);
+    tipEl.appendChild(rowEl);
+  }
+  tipEl.hidden = false;
+  const rect = button.getBoundingClientRect();
+  const width = tipEl.offsetWidth;
+  const height = tipEl.offsetHeight;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  let top = rect.top - height - 8;
+  if (top < 8) top = rect.bottom + 8;
+  tipEl.style.left = `${left}px`;
+  tipEl.style.top = `${top}px`;
+}
+
+function hideContextBudgetTip() {
+  if (els.contextBudgetTip) els.contextBudgetTip.hidden = true;
 }
 
 function scheduleContextUsageRefresh({ delay = 150 } = {}) {
@@ -7481,6 +7529,10 @@ async function init() {
     updateActivityClock();
   });
   els.attach.addEventListener('click', pickAttachments);
+  els.contextBudget.addEventListener('mouseenter', showContextBudgetTip);
+  els.contextBudget.addEventListener('mouseleave', hideContextBudgetTip);
+  els.contextBudget.addEventListener('focus', showContextBudgetTip);
+  els.contextBudget.addEventListener('blur', hideContextBudgetTip);
   els.input.addEventListener('paste', (event) => {
     const files = Array.from(event.clipboardData?.files || []).filter((file) =>
       String(file.type || '').startsWith('image/')

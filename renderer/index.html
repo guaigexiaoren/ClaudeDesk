@@ -228,26 +228,6 @@
             ></textarea>
             <div class="composer-toolbar">
               <div class="composer-toolbar-left">
-                <span
-                  id="context-budget"
-                  class="composer-icon-button context-budget"
-                  role="img"
-                  title="上下文用量"
-                  aria-label="上下文用量"
-                  hidden
-                >
-                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <circle
-                      class="context-budget-track"
-                      cx="12"
-                      cy="12"
-                      r="8.5"
-                      pathLength="100"
-                      stroke-width="2.5"
-                    ></circle>
-                    <g id="context-budget-segments"></g>
-                  </svg>
-                </span>
                 <button
                   id="attach"
                   class="composer-icon-button"
@@ -265,6 +245,26 @@
                     <path d="M8 3.5v9M3.5 8h9"></path>
                   </svg>
                 </button>
+                <span
+                  id="context-budget"
+                  class="composer-icon-button context-budget"
+                  role="img"
+                  tabindex="0"
+                  aria-label="上下文用量"
+                  hidden
+                >
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle
+                      class="context-budget-track"
+                      cx="12"
+                      cy="12"
+                      r="8.5"
+                      pathLength="100"
+                      stroke-width="2.5"
+                    ></circle>
+                    <g id="context-budget-segments"></g>
+                  </svg>
+                </span>
               </div>
               <div class="composer-toolbar-right">
                 <button
@@ -950,6 +950,7 @@
     <div id="session-menu" class="session-menu" hidden></div>
     <div id="dir-menu" class="session-menu" hidden></div>
     <div id="session-time-tip" class="session-time-tip" role="tooltip" hidden></div>
+    <div id="context-budget-tip" class="context-budget-tip" role="tooltip" hidden></div>
 
     <script src="bundle.js" defer></script>
   </body>

@@ -3873,7 +3873,8 @@ body.sidebar-collapsed #sidebar {
 #open-trash,
 #open-schedule,
 #open-settings {
-  flex: none;
+  flex: 1 1 0;
+  justify-content: center;
 }
 
 .trash-label {
@@ -4535,6 +4536,59 @@ body.sidebar-collapsed #sidebar {
 
 .session-time-tip[hidden] {
   display: none;
+}
+
+.context-budget-tip {
+  position: fixed;
+  z-index: 46;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.context-budget-tip[hidden] {
+  display: none;
+}
+
+.context-budget-tip-head {
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.context-budget-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.context-budget-tip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.context-budget-tip-label {
+  flex: 1;
+  color: var(--muted);
+}
+
+.context-budget-tip-value {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 /* ---------- 浅色主题下的代码高亮（覆盖 bundle.css 里的 github-dark） ---------- */
