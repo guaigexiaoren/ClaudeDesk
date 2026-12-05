@@ -396,6 +396,15 @@ class SessionManager extends EventEmitter {
     return { ok: true };
   }
 
+  async getContextUsage() {
+    if (!this.query || typeof this.query.getContextUsage !== 'function') return null;
+    try {
+      return await this.query.getContextUsage({ detail: 'summary' });
+    } catch {
+      return null;
+    }
+  }
+
   async setPermissionMode(mode) {
     if (!this.query) throw new Error('会话尚未启动');
     const next = mode || 'default';

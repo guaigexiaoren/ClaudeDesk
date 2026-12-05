@@ -21,17 +21,6 @@ contextBridge.exposeInMainWorld('desk', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   saveText: (options) => ipcRenderer.invoke('dialog:save-text', options),
   openDir: (dir) => ipcRenderer.invoke('app:open-dir', { dir }),
-  readMarkdown: (path) => ipcRenderer.invoke('file:read-markdown', { path }),
-  saveMarkdown: (path, content) => ipcRenderer.invoke('file:save-markdown', { path, content }),
-
-  // 资料库
-  listLibrary: () => ipcRenderer.invoke('library:list'),
-  addLibraryFiles: () => ipcRenderer.invoke('library:add-files'),
-  saveLibrarySnippet: (payload) => ipcRenderer.invoke('library:save-snippet', payload),
-  removeLibraryItem: (id) => ipcRenderer.invoke('library:remove', { id }),
-  previewLibraryItem: (id) => ipcRenderer.invoke('library:preview', { id }),
-  openLibraryItem: (id) => ipcRenderer.invoke('library:open', { id }),
-  revealLibraryItem: (id) => ipcRenderer.invoke('library:reveal', { id }),
 
   // 快速窗口
   quickSubmit: (text) => ipcRenderer.invoke('quick:submit', { text }),
@@ -70,6 +59,7 @@ contextBridge.exposeInMainWorld('desk', {
   resumeSession: (options) => ipcRenderer.invoke('session:resume', options),
   send: (text, options = {}) => ipcRenderer.invoke('session:send', { text, ...options }),
   interrupt: (options = {}) => ipcRenderer.invoke('session:interrupt', options),
+  getContextUsage: (options = {}) => ipcRenderer.invoke('session:context-usage', options),
   setPermissionMode: (options) => ipcRenderer.invoke('session:set-permission-mode', options),
   closeSession: (options = {}) => ipcRenderer.invoke('session:close', options),
   focusSession: (options = {}) => ipcRenderer.invoke('session:focus', options),
@@ -85,18 +75,6 @@ contextBridge.exposeInMainWorld('desk', {
   runScheduleNow: (id) => ipcRenderer.invoke('schedule:run-now', { id }),
   getScheduleRuns: (options = {}) => ipcRenderer.invoke('schedule:runs', options),
 
-  // 会话同步
-  syncStatus: () => ipcRenderer.invoke('sync:status'),
-  syncSaveConfig: (payload) => ipcRenderer.invoke('sync:save-config', payload),
-  syncKeygen: () => ipcRenderer.invoke('sync:keygen'),
-  syncTest: () => ipcRenderer.invoke('sync:test'),
-  syncScan: () => ipcRenderer.invoke('sync:scan'),
-  syncList: (options) => ipcRenderer.invoke('sync:list', options),
-  syncExport: (payload) => ipcRenderer.invoke('sync:export', payload),
-  syncImport: (payload) => ipcRenderer.invoke('sync:import', payload),
-  syncDelete: (sessionIds) => ipcRenderer.invoke('sync:delete', { sessionIds }),
-  syncState: () => ipcRenderer.invoke('sync:state'),
-
   // 事件
   onEvent: subscribe('session:event'),
   onState: subscribe('session:state'),
@@ -110,8 +88,6 @@ contextBridge.exposeInMainWorld('desk', {
   onScheduleChanged: subscribe('schedule:changed'),
   onScheduleRunFinished: subscribe('schedule:run-finished'),
   onScheduleOpenRuns: subscribe('schedule:open-runs'),
-  onSyncProgress: subscribe('sync:progress'),
-  onSyncChanged: subscribe('sync:changed'),
   onNewSession: subscribe('menu:new-session'),
   onPickDirectory: subscribe('menu:pick-directory'),
   onMenuExport: subscribe('menu:export'),

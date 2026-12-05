@@ -320,26 +320,6 @@ function findCcSwitchPath({ env, localAppData, programFiles, platform = process.
   return findExecutable('cc-switch', { env, platform });
 }
 
-function findStandaloneClaude(env) {
-  const appData = env.APPDATA || '';
-  const packageFiles = [
-    appData ? path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'package.json') : null,
-    env.USERPROFILE
-      ? path.join(env.USERPROFILE, 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'package.json')
-      : null,
-  ].filter(Boolean);
-  for (const file of packageFiles) {
-    const pkg = readJson(file);
-    if (pkg.version) {
-      return { installed: true, version: String(pkg.version), path: path.dirname(file) };
-    }
-  }
-  const executable = findExecutable('claude', { env });
-  return executable
-    ? { installed: true, version: null, path: executable }
-    : { installed: false, version: null, path: null };
-}
-
 function pickAuthSource(env, settingsList) {
   const sources = [
     { scope: 'environment', values: env },
@@ -441,7 +421,6 @@ async function collectEnvStatus(options = {}) {
     platform,
   });
   const bundledPath = options.resolveBundledClaude ? options.resolveBundledClaude() : null;
-  const standalone = findStandaloneClaude(probeEnv);
   const nodeDirs = [path.join(programFiles, 'nodejs')];
   const gitExe = findExecutable('git', {
     env: probeEnv,
@@ -547,17 +526,6 @@ async function collectEnvStatus(options = {}) {
         ? `Python ${py.version || ''}（可选）`
         : '未安装（可选；只有部分 MCP/脚本需要）',
       actions: py.ok ? [] : [actionFor('python')],
-    },
-    {
-      id: 'claude-cli',
-      label: '独立 Claude 终端版',
-      level: 'optional',
-      status: standalone.installed ? 'ok' : 'warning',
-      version: standalone.version,
-      detail: standalone.installed
-        ? '已安装（可选；ClaudeDesk 已内置，不依赖它）'
-        : '未安装（可选；ClaudeDesk 已内置）',
-      actions: [],
     },
     {
       id: 'ccswitch',
@@ -704,7 +672,6 @@ module.exports = {
   probeTcp,
   collectEnvStatus,
   findCcSwitchPath,
-  findStandaloneClaude,
   findPython,
   mcpNeedsNode,
   pickAuthSource,

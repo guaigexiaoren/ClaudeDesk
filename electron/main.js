@@ -21,12 +21,6 @@ const {
 } = require('electron');
 
 const { Store } = require('./store');
-const {
-  LibraryStore,
-  classifyLibraryPreview,
-  PREVIEW_IMAGE_BYTES,
-  PREVIEW_TEXT_BYTES,
-} = require('./library-store');
 const { SessionManager } = require('./session');
 const { ScheduleStore } = require('./schedule-store');
 const { ScheduleManager } = require('./schedule-manager');
@@ -71,20 +65,6 @@ const {
   removeSkill,
 } = require('./skills');
 const { evaluateUpdate, pickNewestCommit } = require('./update-check');
-const {
-  assertUuid,
-  scanLocalSessions,
-  buildUpload,
-  decodeDownload,
-  rewriteJsonl,
-  writeImportedSession,
-  encodeProjectDir,
-  generateKeyBase64,
-  parseKeyBase64,
-} = require('./session-sync');
-const { SyncClient } = require('./sync-client');
-const { SyncStore } = require('./sync-config');
-const { randomUUID } = require('node:crypto');
 
 const IS_SMOKE =
   process.argv.includes('--smoke') ||
@@ -128,10 +108,8 @@ let tray = null;
 let store = null;
 let providerStore = null;
 let pricingStore = null;
-let libraryStore = null;
 let scheduleStore = null;
 let scheduleManager = null;
-let syncStore = null;
 let usageFile = '';
 // 多个对话可以同时运行：key 由渲染进程生成，每个 key 对应一个独立的会话进程
 const sessions = new Map();
@@ -1352,50 +1330,6 @@ function trimHistoryMessage(item) {
   return { ...item, message: { ...item.message, content: blocks } };
 }
 
-/** 读取资料库文件预览：图片转 data URL，文本截断，其他交给系统程序。 */
-async function readLibraryPreview(item) {
-  let stat = null;
-  try {
-    stat = await fs.promises.stat(item.path);
-  } catch {
-    return { kind: 'missing' };
-  }
-  if (!stat.isFile()) return { kind: 'missing' };
-
-  const info = classifyLibraryPreview(item.name || item.path);
-  if (info.kind === 'image') {
-    if (stat.size > PREVIEW_IMAGE_BYTES) {
-      return { kind: 'unsupported', size: stat.size, reason: '图片超过 5MB，无法预览' };
-    }
-    const data = await fs.promises.readFile(item.path);
-    return {
-      kind: 'image',
-      size: stat.size,
-      mediaType: info.mediaType,
-      dataUrl: `data:${info.mediaType};base64,${data.toString('base64')}`,
-    };
-  }
-
-  if (info.kind === 'text') {
-    const length = Math.min(stat.size, PREVIEW_TEXT_BYTES);
-    const handle = await fs.promises.open(item.path, 'r');
-    try {
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, 0);
-      return {
-        kind: 'text',
-        size: stat.size,
-        truncated: stat.size > PREVIEW_TEXT_BYTES,
-        text: buffer.subarray(0, bytesRead).toString('utf8'),
-      };
-    } finally {
-      await handle.close();
-    }
-  }
-
-  return { kind: 'unsupported', size: stat.size, reason: '暂不支持预览此格式' };
-}
-
 function registerIpc() {
   const lastEnvActionAt = new Map();
 
@@ -1667,79 +1601,6 @@ function registerIpc() {
   );
 
   ipcMain.handle(
-    'library:list',
-    safe(async () => {
-      return { ok: true, items: await libraryStore.list() };
-    })
-  );
-
-  ipcMain.handle(
-    'library:add-files',
-    safe(async () => {
-      const result = await dialog.showOpenDialog(mainWindow, {
-        title: '添加文件到资料库',
-        properties: ['openFile', 'multiSelections'],
-      });
-      if (result.canceled || result.filePaths.length === 0) {
-        return { ok: true, canceled: true, added: 0, skipped: 0, items: await libraryStore.list() };
-      }
-      const added = await libraryStore.addFiles(result.filePaths);
-      return { ok: true, canceled: false, ...added };
-    })
-  );
-
-  ipcMain.handle(
-    'library:save-snippet',
-    safe(async ({ id, title, content } = {}) => {
-      const saved = await libraryStore.saveSnippet({ id, title, content });
-      return { ok: true, ...saved };
-    })
-  );
-
-  ipcMain.handle(
-    'library:remove',
-    safe(async ({ id } = {}) => {
-      const removed = await libraryStore.remove(String(id || ''));
-      return { ok: true, ...removed };
-    })
-  );
-
-  ipcMain.handle(
-    'library:preview',
-    safe(async ({ id } = {}) => {
-      const item = libraryStore.get(String(id || ''));
-      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
-      return { ok: true, preview: await readLibraryPreview(item) };
-    })
-  );
-
-  ipcMain.handle(
-    'library:open',
-    safe(async ({ id } = {}) => {
-      const item = libraryStore.get(String(id || ''));
-      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
-      try {
-        await fs.promises.access(item.path, fs.constants.R_OK);
-      } catch {
-        return { ok: false, error: '原文件已丢失' };
-      }
-      const error = await shell.openPath(item.path);
-      return error ? { ok: false, error } : { ok: true };
-    })
-  );
-
-  ipcMain.handle(
-    'library:reveal',
-    safe(async ({ id } = {}) => {
-      const item = libraryStore.get(String(id || ''));
-      if (!item || item.kind !== 'file') return { ok: false, error: '文件不存在' };
-      if (!fs.existsSync(item.path)) return { ok: false, error: '原文件已丢失' };
-      shell.showItemInFolder(item.path);
-      return { ok: true };
-    })
-  );
-
-  ipcMain.handle(
     'dialog:save-text',
     safe(async ({ defaultPath, content } = {}) => {
       const result = await dialog.showSaveDialog(mainWindow, {
@@ -1753,45 +1614,6 @@ function registerIpc() {
       if (result.canceled || !result.filePath) return { ok: true, path: null };
       fs.writeFileSync(result.filePath, String(content ?? ''), 'utf8');
       return { ok: true, path: result.filePath };
-    })
-  );
-
-  ipcMain.handle(
-    'file:read-markdown',
-    safe(async ({ path: target } = {}) => {
-      const filePath = String(target || '');
-      if (!/\.(md|markdown)$/i.test(filePath)) return { ok: false, error: '只能读取 Markdown 文件' };
-      const stat = await fs.promises.lstat(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink()) return { ok: false, error: '只能读取普通文件' };
-      if (stat.size > 2 * 1024 * 1024) return { ok: false, error: '文件超过 2MB' };
-      return {
-        ok: true,
-        text: await fs.promises.readFile(filePath, 'utf8'),
-        size: stat.size,
-        modifiedAt: stat.mtimeMs,
-      };
-    })
-  );
-
-  ipcMain.handle(
-    'file:save-markdown',
-    safe(async ({ path: target, content } = {}) => {
-      const filePath = String(target || '');
-      if (!/\.(md|markdown)$/i.test(filePath)) return { ok: false, error: '只能保存 Markdown 文件' };
-      const stat = await fs.promises.lstat(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink()) return { ok: false, error: '只能保存普通文件' };
-      const data = String(content ?? '');
-      if (Buffer.byteLength(data, 'utf8') > 2 * 1024 * 1024) {
-        return { ok: false, error: '内容超过 2MB' };
-      }
-      const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-      try {
-        await fs.promises.writeFile(tmp, data, 'utf8');
-        await fs.promises.rename(tmp, filePath);
-      } finally {
-        await fs.promises.rm(tmp, { force: true }).catch(() => {});
-      }
-      return { ok: true, size: Buffer.byteLength(data, 'utf8') };
     })
   );
 
@@ -2066,242 +1888,6 @@ function registerIpc() {
     })
   );
 
-  function getSyncClient() {
-    if (!syncStore) throw new Error('同步模块尚未就绪');
-    const creds = syncStore.getCredentials();
-    const client = new SyncClient({
-      baseUrl: creds.baseUrl,
-      hostHeader: creds.hostHeader,
-      token: creds.token,
-      allowHttp: creds.allowHttp,
-    });
-    // 密钥只要保存过就用于解密；是否加密上传由 encryption 开关在 export 中决定
-    const key = creds.key ? parseKeyBase64(creds.key) : null;
-    return { client, creds, key };
-  }
-
-  function syncProgress(payload) {
-    send('sync:progress', payload);
-  }
-
-  ipcMain.handle(
-    'sync:status',
-    safe(async () => ({
-      ok: true,
-      status: syncStore ? syncStore.status() : { configured: false },
-      state: syncStore ? syncStore.listSessionState() : {},
-    }))
-  );
-
-  ipcMain.handle(
-    'sync:save-config',
-    safe(async (payload = {}) => {
-      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
-      if (payload.key) parseKeyBase64(payload.key);
-      return { ok: true, status: syncStore.saveConfig(payload) };
-    })
-  );
-
-  ipcMain.handle('sync:keygen', safe(async () => ({ ok: true, key: generateKeyBase64() })));
-
-  ipcMain.handle(
-    'sync:test',
-    safe(async () => {
-      const { client } = getSyncClient();
-      const ping = await client.ping();
-      syncStore.setLastCheck(Date.now());
-      return { ok: true, ping };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:scan',
-    safe(async () => {
-      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
-      return {
-        ok: true,
-        sessions: scanLocalSessions(app.getPath('home')),
-        state: syncStore.listSessionState(),
-      };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:list',
-    safe(async (options = {}) => {
-      const { client } = getSyncClient();
-      const data = await client.list({
-        includeDeleted: '1',
-        limit: options.limit || 200,
-        ...(options.projectKey ? { projectKey: options.projectKey } : {}),
-      });
-      return { ok: true, ...data };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:export',
-    safe(async ({ sessionIds = [], force = false } = {}) => {
-      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
-      const { client, creds, key } = getSyncClient();
-      if (creds.encryption && !key) {
-        return { ok: false, error: '已开启加密，但还没有配置同步密钥' };
-      }
-      const uploadKey = creds.encryption ? key : null;
-      const all = scanLocalSessions(app.getPath('home'));
-      const byId = new Map(all.map((session) => [session.sessionId, session]));
-      const ids = sessionIds.length ? sessionIds : all.map((session) => session.sessionId);
-      const results = [];
-      for (let i = 0; i < ids.length; i += 1) {
-        const id = ids[i];
-        const session = byId.get(id);
-        if (!session) {
-          results.push({ sessionId: id, ok: false, error: '本地会话不存在' });
-          continue;
-        }
-        try {
-          syncProgress({
-            phase: 'upload',
-            sessionId: id,
-            index: i,
-            total: ids.length,
-            message: `准备 ${session.title}`,
-          });
-          const built = buildUpload({ file: session.file, session, key: uploadKey });
-          const state = syncStore.getSessionState(id);
-          const meta = {
-            ...built.meta,
-            baseRevision: state?.revision || 0,
-            force: Boolean(force),
-            deviceId: creds.deviceId,
-            appVersion: app.getVersion(),
-          };
-          const uploaded = await client.upload({
-            meta,
-            stored: built.stored,
-            chunkBytes: built.meta.chunkBytes,
-            onProgress: (p) =>
-              syncProgress({
-                phase: 'upload',
-                sessionId: id,
-                index: i,
-                total: ids.length,
-                percent: Math.round((p.index / p.total) * 100),
-                message: `上传 ${session.title}`,
-              }),
-          });
-          syncStore.setSessionState(id, {
-            localSha: meta.rawSha256,
-            remoteSha: meta.rawSha256,
-            revision: uploaded.revision || meta.baseRevision + 1,
-          });
-          results.push({
-            sessionId: id,
-            ok: true,
-            unchanged: Boolean(uploaded.unchanged),
-            revision: uploaded.revision,
-          });
-        } catch (error) {
-          results.push({
-            sessionId: id,
-            ok: false,
-            error: error?.message || String(error),
-            code: error?.code || '',
-            status: error?.status || 0,
-          });
-        }
-      }
-      syncProgress({ phase: 'done', message: '导出完成' });
-      return { ok: true, results };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:import',
-    safe(async ({ sessionId, mode = 'original', targetCwd = '', overwrite = false } = {}) => {
-      if (!syncStore) return { ok: false, error: '同步模块尚未就绪' };
-      if (!sessionId) return { ok: false, error: '缺少会话 ID' };
-      try {
-        assertUuid(sessionId);
-      } catch {
-        return { ok: false, error: '非法会话 ID' };
-      }
-      const { client, key } = getSyncClient();
-      const metaResp = await client.getMeta(sessionId);
-      const meta = { ...metaResp.session, ...metaResp.blob };
-      syncProgress({ phase: 'download', sessionId, message: '下载会话' });
-      const stored = await client.download(meta, {
-        onProgress: (p) =>
-          syncProgress({
-            phase: 'download',
-            sessionId,
-            percent: Math.round((p.index / p.total) * 100),
-            message: '下载会话',
-          }),
-      });
-      const bundle = decodeDownload({ stored, meta, key });
-      const home = app.getPath('home');
-      const mapped = mode === 'mapped';
-      const target = mapped
-        ? String(targetCwd || '').trim()
-        : String(bundle.cwd || meta.cwd || '').trim();
-      if (!target) {
-        return { ok: false, error: '原样导入需要远程会话记录了 cwd；请改用映射导入' };
-      }
-      const projectKey = encodeProjectDir(target);
-      const nextId = mapped ? randomUUID() : sessionId;
-      const jsonl = mapped
-        ? rewriteJsonl(bundle.jsonl, { fromSessionId: sessionId, toSessionId: nextId, toCwd: target })
-        : bundle.jsonl;
-      const result = writeImportedSession({
-        home,
-        projectKey,
-        sessionId: nextId,
-        jsonl,
-        overwrite: Boolean(overwrite),
-      });
-      if (result.existed && !result.written) {
-        return {
-          ok: false,
-          code: 'exists',
-          error: '本机已存在同 ID 会话，是否覆盖？',
-          sessionId: nextId,
-        };
-      }
-      syncStore.setSessionState(nextId, {
-        remoteSha: meta.rawSha256,
-        revision: meta.revision,
-        localSha: meta.rawSha256,
-      });
-      send('sync:changed', { imported: [{ sessionId: nextId, cwd: target, mode }] });
-      syncProgress({ phase: 'done', sessionId: nextId, message: '导入完成' });
-      return {
-        ok: true,
-        sessionId: nextId,
-        cwd: target,
-        projectKey,
-        mode,
-        file: result.file,
-        rewritten: mapped,
-      };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:delete',
-    safe(async ({ sessionIds = [] } = {}) => {
-      const { client, creds } = getSyncClient();
-      const data = await client.delete(sessionIds, { deviceId: creds.deviceId });
-      for (const id of sessionIds) syncStore.removeSessionState(id);
-      return { ok: true, ...data };
-    })
-  );
-
-  ipcMain.handle(
-    'sync:state',
-    safe(async () => ({ ok: true, state: syncStore ? syncStore.listSessionState() : {} }))
-  );
-
   ipcMain.handle(
     'pricing:status',
     safe(async () => ({
@@ -2538,6 +2124,15 @@ function registerIpc() {
   );
 
   ipcMain.handle(
+    'session:context-usage',
+    safe(async ({ key } = {}) => {
+      const manager = getSessionManager(key);
+      if (!manager) return { ok: true, usage: null };
+      return { ok: true, usage: await manager.getContextUsage() };
+    })
+  );
+
+  ipcMain.handle(
     'schedule:list',
     safe(async () => ({
       ok: true,
@@ -2732,7 +2327,6 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.yymy.claudedesk');
     store = new Store(app.getPath('userData'));
-    libraryStore = new LibraryStore(app.getPath('userData'));
     providerStore = new ProviderStore({
       dir: app.getPath('userData'),
       encrypt: (value) => {
@@ -2759,21 +2353,6 @@ if (!gotLock) {
       notify: notifySchedule,
       onChanged: emitScheduleChanged,
       onRunFinished: (run) => send('schedule:run-finished', { run }),
-    });
-    syncStore = new SyncStore({
-      dir: app.getPath('userData'),
-      encrypt: (value) => {
-        if (!safeStorage.isEncryptionAvailable()) {
-          throw new Error('当前系统不支持安全存储，无法保存同步令牌');
-        }
-        return safeStorage.encryptString(value).toString('base64');
-      },
-      decrypt: (value) => {
-        if (!safeStorage.isEncryptionAvailable()) {
-          throw new Error('当前系统不支持安全存储，无法读取同步令牌');
-        }
-        return safeStorage.decryptString(Buffer.from(value, 'base64'));
-      },
     });
     registerIpc();
     buildMenu();

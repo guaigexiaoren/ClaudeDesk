@@ -79,21 +79,6 @@
               </svg>
               <span class="trash-label">回收站</span>
             </button>
-            <button id="open-library" class="foot-button" title="资料库">
-              <svg
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 3.1h3.1c.9 0 1.6.7 1.6 1.6v8.2c0-.7-.6-1.2-1.3-1.2H3z"></path>
-                <path d="M13 3.1H9.9c-.9 0-1.6.7-1.6 1.6v8.2c0-.7.6-1.2 1.3-1.2H13z"></path>
-              </svg>
-              <span>资料库</span>
-            </button>
             <button id="open-schedule" class="foot-button" title="定时计划">
               <svg
                 viewBox="0 0 16 16"
@@ -242,23 +227,45 @@
               spellcheck="false"
             ></textarea>
             <div class="composer-toolbar">
-              <button
-                id="attach"
-                class="composer-icon-button"
-                title="添加图片或文件"
-                aria-label="添加图片或文件"
-              >
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  aria-hidden="true"
+              <div class="composer-toolbar-left">
+                <span
+                  id="context-budget"
+                  class="composer-icon-button context-budget"
+                  role="img"
+                  title="上下文用量"
+                  aria-label="上下文用量"
+                  hidden
                 >
-                  <path d="M8 3.5v9M3.5 8h9"></path>
-                </svg>
-              </button>
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle
+                      class="context-budget-track"
+                      cx="12"
+                      cy="12"
+                      r="8.5"
+                      pathLength="100"
+                      stroke-width="2.5"
+                    ></circle>
+                    <g id="context-budget-segments"></g>
+                  </svg>
+                </span>
+                <button
+                  id="attach"
+                  class="composer-icon-button"
+                  title="添加图片或文件"
+                  aria-label="添加图片或文件"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 3.5v9M3.5 8h9"></path>
+                  </svg>
+                </button>
+              </div>
               <div class="composer-toolbar-right">
                 <button
                   id="stop"
@@ -386,7 +393,6 @@
           <h3>设置</h3>
           <button class="settings-tab active" data-settings-tab="general">通用</button>
           <button class="settings-tab" data-settings-tab="provider">供应商</button>
-          <button class="settings-tab" data-settings-tab="sync">会话同步</button>
           <button class="settings-tab" data-settings-tab="mcp">MCP</button>
           <button class="settings-tab" data-settings-tab="skills">技能</button>
           <button class="settings-tab" data-settings-tab="env">运行环境</button>
@@ -519,85 +525,6 @@
                   <button type="submit" class="primary-button">保存</button>
                 </div>
               </form>
-            </div>
-
-            <div class="settings-panel" data-settings-panel="sync" hidden>
-              <div class="panel-head">
-                <div>
-                  <h4>会话同步</h4>
-                  <p class="panel-hint">
-                    只同步对话内容和所属项目，不传项目文件。另一台设备请使用相同的 token 和加密密钥。
-                  </p>
-                </div>
-              </div>
-
-              <form id="sync-config-form" class="form-card">
-                <div class="form-grid">
-                  <label>
-                    <span>同步地址</span>
-                    <input id="sync-base-url" type="text" placeholder="http://103.17.119.204/sync.php" spellcheck="false" />
-                  </label>
-                  <label>
-                    <span>Host 头</span>
-                    <input id="sync-host-header" type="text" placeholder="www.boxuelaotou.com" spellcheck="false" />
-                  </label>
-                  <label>
-                    <span>同步令牌</span>
-                    <input id="sync-token" type="password" placeholder="留空表示不修改" autocomplete="off" />
-                  </label>
-                  <label>
-                    <span>加密密钥</span>
-                    <input id="sync-key" type="password" placeholder="留空表示不修改" autocomplete="off" />
-                  </label>
-                </div>
-                <div class="sync-inline">
-                  <label class="sync-check"><input id="sync-allow-http" type="checkbox" /> 允许 HTTP</label>
-                  <label class="sync-check"><input id="sync-encryption" type="checkbox" /> 加密会话内容</label>
-                  <button type="button" id="sync-keygen" class="ghost-button small-button">生成密钥</button>
-                  <button type="button" id="sync-test" class="ghost-button small-button">测试连接</button>
-                  <button type="submit" class="primary-button small-button">保存</button>
-                </div>
-                <p id="sync-config-status" class="panel-hint"></p>
-                <p id="sync-error" class="form-error" hidden></p>
-              </form>
-
-              <div class="sync-quota">
-                <div class="sync-quota-head"><span>空间用量</span><span id="sync-quota-text">—</span></div>
-                <div class="sync-quota-bar"><span id="sync-quota-fill"></span></div>
-              </div>
-
-              <div class="sync-columns">
-                <section>
-                  <div class="panel-head">
-                    <h5>本机会话</h5>
-                    <button id="sync-scan" class="ghost-button small-button" type="button">扫描</button>
-                  </div>
-                  <div id="sync-local-list" class="sync-list"></div>
-                  <div class="sync-inline">
-                    <label class="sync-check"><input id="sync-force" type="checkbox" /> 强制重传</label>
-                    <button id="sync-export" class="primary-button small-button" type="button">导出选中</button>
-                  </div>
-                </section>
-                <section>
-                  <div class="panel-head">
-                    <h5>远程会话</h5>
-                    <button id="sync-refresh" class="ghost-button small-button" type="button">刷新</button>
-                  </div>
-                  <div id="sync-remote-list" class="sync-list"></div>
-                  <div class="sync-inline">
-                    <select id="sync-import-mode" class="form-select">
-                      <option value="original">原样导入（仅查看）</option>
-                      <option value="mapped">映射到本机文件夹（可继续对话）</option>
-                    </select>
-                    <button id="sync-pick-dir" class="ghost-button small-button" type="button">选择文件夹</button>
-                    <button id="sync-import" class="primary-button small-button" type="button">导入选中</button>
-                    <button id="sync-delete" class="ghost-button small-button sync-danger" type="button">删除选中</button>
-                  </div>
-                  <p id="sync-target" class="panel-hint">映射目标：未选择</p>
-                </section>
-              </div>
-
-              <div id="sync-progress" class="sync-progress" hidden><span id="sync-progress-text"></span></div>
             </div>
 
             <div class="settings-panel" data-settings-panel="mcp" hidden>
@@ -758,134 +685,6 @@
           </div>
           <div class="settings-footer">
             <button id="settings-close" class="primary-button">关闭</button>
-          </div>
-        </section>
-      </div>
-    </div>
-
-    <div id="library-modal" class="modal" hidden>
-      <div class="settings-shell library-shell">
-        <aside class="settings-nav library-nav">
-          <h3>资料库</h3>
-          <button class="settings-tab active" data-library-tab="files" type="button">
-            <span>文件</span>
-            <span id="library-file-count" class="library-nav-count">0</span>
-          </button>
-          <button class="settings-tab" data-library-tab="snippets" type="button">
-            <span>常用片段</span>
-            <span id="library-snippet-count" class="library-nav-count">0</span>
-          </button>
-          <button class="settings-tab" data-library-tab="claude" type="button">
-            <span>Claude 文档</span>
-            <span id="library-claude-count" class="library-nav-count">—</span>
-          </button>
-        </aside>
-        <section class="settings-content">
-          <div class="library-panels">
-            <div class="library-panel" data-library-panel="files">
-              <header class="library-head">
-                <div class="library-heading">
-                  <h4>文件</h4>
-                  <p>只记录原文件路径，不复制文件</p>
-                </div>
-                <div class="library-head-actions">
-                  <input
-                    id="library-file-search"
-                    class="session-search library-search"
-                    type="search"
-                    placeholder="搜索文件…"
-                    spellcheck="false"
-                  />
-                  <button id="library-add-files" class="primary-button small-button" type="button">
-                    ＋ 添加文件
-                  </button>
-                </div>
-              </header>
-              <div class="library-body">
-                <div class="library-list-column">
-                  <div id="library-file-list" class="library-list"></div>
-                  <div id="library-file-empty" class="empty-hint" hidden>
-                    资料库还是空的，点击「添加文件」导入本地文件。
-                  </div>
-                  <div id="library-file-bulk" class="library-bulkbar" hidden>
-                    <span id="library-file-bulk-count">已选 0 项</span>
-                    <button
-                      id="library-file-bulk-add"
-                      class="primary-button small-button"
-                      type="button"
-                    >
-                      加入对话
-                    </button>
-                  </div>
-                </div>
-                <aside id="library-file-preview" class="library-preview"></aside>
-              </div>
-            </div>
-
-            <div class="library-panel" data-library-panel="snippets" hidden>
-              <header class="library-head">
-                <div class="library-heading">
-                  <h4>常用片段</h4>
-                  <p>收藏提示词、代码片段和常用文本</p>
-                </div>
-                <div class="library-head-actions">
-                  <input
-                    id="library-snippet-search"
-                    class="session-search library-search"
-                    type="search"
-                    placeholder="搜索片段…"
-                    spellcheck="false"
-                  />
-                  <button id="library-new-snippet" class="primary-button small-button" type="button">
-                    ＋ 新建片段
-                  </button>
-                </div>
-              </header>
-              <div class="library-body">
-                <div class="library-list-column">
-                  <div id="library-snippet-list" class="library-list"></div>
-                  <div id="library-snippet-empty" class="empty-hint" hidden>
-                    还没有常用片段，点击「新建片段」添加。
-                  </div>
-                </div>
-                <aside id="library-snippet-preview" class="library-preview"></aside>
-              </div>
-            </div>
-
-            <div class="library-panel" data-library-panel="claude" hidden>
-              <header class="library-head">
-                <div class="library-heading">
-                  <h4>Claude 文档</h4>
-                  <p>当前会话里出现过的 Markdown，可预览和编辑</p>
-                </div>
-                <div class="library-head-actions">
-                  <input
-                    id="library-claude-search"
-                    class="session-search library-search"
-                    type="search"
-                    placeholder="搜索文档…"
-                    spellcheck="false"
-                  />
-                  <button id="library-claude-scan" class="primary-button small-button" type="button">
-                    刷新
-                  </button>
-                </div>
-              </header>
-              <div id="library-claude-note" class="library-claude-note" hidden></div>
-              <div class="library-body">
-                <div class="library-list-column">
-                  <div id="library-claude-list" class="library-list"></div>
-                  <div id="library-claude-empty" class="empty-hint" hidden>
-                    打开一个会话后，这里显示会话里出现过的 Markdown 文件。
-                  </div>
-                </div>
-                <aside id="library-claude-preview" class="library-preview"></aside>
-              </div>
-            </div>
-          </div>
-          <div class="settings-footer">
-            <span id="library-status" class="library-status" aria-live="polite"></span>
-            <button id="library-close" class="primary-button" type="button">关闭</button>
           </div>
         </section>
       </div>
