@@ -6,11 +6,15 @@ const path = require('node:path');
 const DEFAULT_SETTINGS = {
   cwd: '',
   model: 'default',
+  effortLevel: '',
+  autoCompactWindow: 700_000,
+  sessionPrefs: {},
   permissionMode: 'default',
   theme: 'system',
   sidebarCollapsed: false,
   trash: [],
   conciseMode: true,
+  worktreeIsolation: true,
   lastSessionId: '',
   windowBounds: { width: 1320, height: 880 },
 };

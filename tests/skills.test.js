@@ -93,3 +93,11 @@ test('仓库有多个技能时要求填写子目录', () => {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('ZIP 条目路径拒绝穿越和绝对路径', () => {
+  const { safeEntryPath } = require('../electron/zip');
+  assert.equal(safeEntryPath('skill/SKILL.md'), path.join('skill', 'SKILL.md'));
+  assert.throws(() => safeEntryPath('../evil.md'), /穿越/);
+  assert.throws(() => safeEntryPath('/etc/passwd'), /绝对路径/);
+  assert.throws(() => safeEntryPath('C:/Windows/evil'), /绝对路径/);
+});

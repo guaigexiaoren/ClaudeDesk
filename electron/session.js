@@ -4,6 +4,11 @@ const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const { withDarwinPath } = require('./platform-path');
+const {
+  DEFAULT_AUTO_COMPACT_WINDOW,
+  normalizeEffortLevel,
+  normalizeAutoCompactWindow,
+} = require('./session-config');
 
 /**
  * 一个可以被异步 for-await 消费的消息队列，用来把界面发来的消息喂给 SDK。
@@ -57,6 +62,8 @@ class SessionManager extends EventEmitter {
     this.sessionId = null;
     this.cwd = null;
     this.model = null;
+    this.effortLevel = '';
+    this.autoCompactWindow = DEFAULT_AUTO_COMPACT_WINDOW;
     this.permissionMode = 'default';
     this.status = 'idle';
     this.pendingPermissions = new Map();
@@ -89,6 +96,10 @@ class SessionManager extends EventEmitter {
   async start({
     cwd,
     model,
+    effortLevel,
+    autoCompactWindow,
+    expertPrompt,
+    expertSkills,
     permissionMode,
     resume,
     envOverrides,
@@ -113,6 +124,8 @@ class SessionManager extends EventEmitter {
 
       this.cwd = cwd || process.cwd();
       this.model = model && model !== 'default' ? model : null;
+      this.effortLevel = normalizeEffortLevel(effortLevel);
+      this.autoCompactWindow = normalizeAutoCompactWindow(autoCompactWindow);
       this.permissionMode = permissionMode || 'default';
       this.sessionId = resume || null;
       this.status = 'starting';
@@ -146,11 +159,25 @@ class SessionManager extends EventEmitter {
         canUseTool: (toolName, input, opts) => this._askPermission(toolName, input, opts),
       };
       if (this.model) options.model = this.model;
-      if (resume) options.resume = resume;
-      if (providerSettings && typeof providerSettings === 'object') {
-        // flag 设置层优先于用户 ~/.claude/settings.json，避免 CC Switch 的 env 覆盖供应商配置
-        options.settings = providerSettings;
+      if (this.effortLevel) options.effort = this.effortLevel;
+      if (typeof expertPrompt === 'string' && expertPrompt.trim()) {
+        options.systemPrompt = {
+          type: 'preset',
+          preset: 'claude_code',
+          append: expertPrompt.trim(),
+          snapshot: true,
+        };
       }
+      if (Array.isArray(expertSkills) && expertSkills.length > 0) {
+        options.skills = expertSkills;
+      }
+      if (resume) options.resume = resume;
+      // flag 设置层优先于用户 ~/.claude/settings.json，避免 CC Switch 的 env 覆盖供应商配置
+      options.settings = {
+        ...(providerSettings && typeof providerSettings === 'object' ? providerSettings : {}),
+        autoCompactWindow: this.autoCompactWindow,
+      };
+      if (this.effortLevel) options.settings.effortLevel = this.effortLevel;
       if (this.claudeExecutable) options.pathToClaudeCodeExecutable = this.claudeExecutable;
       // 始终允许切换到「全部放行」：不传这个标志时，会话中途 setPermissionMode('bypassPermissions') 会被 CLI 忽略
       options.allowDangerouslySkipPermissions = true;
@@ -396,12 +423,56 @@ class SessionManager extends EventEmitter {
     return { ok: true };
   }
 
+  async stopTask(taskId) {
+    if (!this.query || !taskId) return { ok: false };
+    await this.query.stopTask(taskId);
+    return { ok: true };
+  }
+
   async getContextUsage() {
     if (!this.query || typeof this.query.getContextUsage !== 'function') return null;
     try {
       return await this.query.getContextUsage({ detail: 'summary' });
     } catch {
       return null;
+    }
+  }
+
+  /** 运行中切换模型、思考强度和自动压缩窗口；失败时让调用方提示重开会话。 */
+  async configure({ model, effortLevel, autoCompactWindow } = {}) {
+    if (!this.query) {
+      return { ok: false, error: '会话尚未启动', needsRestart: true };
+    }
+    try {
+      if (model !== undefined) {
+        const next = model && model !== 'default' ? model : undefined;
+        await this.query.setModel(next);
+        this.model = next || null;
+      }
+      const settings = {};
+      if (effortLevel !== undefined) {
+        this.effortLevel = normalizeEffortLevel(effortLevel);
+        settings.effortLevel = this.effortLevel || null;
+      }
+      if (autoCompactWindow !== undefined) {
+        this.autoCompactWindow = normalizeAutoCompactWindow(autoCompactWindow);
+        settings.autoCompactWindow = this.autoCompactWindow;
+      }
+      if (Object.keys(settings).length > 0) {
+        await this.query.applyFlagSettings(settings);
+      }
+      return {
+        ok: true,
+        model: this.model || 'default',
+        effortLevel: this.effortLevel,
+        autoCompactWindow: this.autoCompactWindow,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error?.message || String(error),
+        needsRestart: true,
+      };
     }
   }
 

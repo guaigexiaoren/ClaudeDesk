@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const {
   app,
@@ -27,6 +28,11 @@ const { ScheduleManager } = require('./schedule-manager');
 const { THEME_BACKGROUNDS } = require('../renderer/theme.js');
 const { resolveAccent } = require('../renderer/accent.js');
 const { ProviderStore, buildProviderEnv } = require('./provider-store');
+const {
+  DEFAULT_AUTO_COMPACT_WINDOW,
+  normalizeAutoCompactWindow,
+  normalizeSessionPrefs,
+} = require('./session-config');
 const {
   appendUsage,
   readUsage,
@@ -55,15 +61,30 @@ const {
   FALLBACK_URLS,
 } = require('./env-status');
 const { readClaudeMd, writeClaudeMd } = require('./global-rules');
+const {
+  readProjectRules,
+  writeProjectRules,
+  listProjectRuleFiles,
+} = require('./project-rules');
 const { withDarwinPath } = require('./platform-path');
 const { addMcpServer, removeMcpServer } = require('./mcp-config');
-const { findSessionTranscript, readPreCompactPage } = require('./transcript');
+const {
+  findSessionTranscript,
+  readPreCompactPage,
+  readTurnFileChanges,
+} = require('./transcript');
 const {
   skillsRoot,
   listSkills,
+  skillMeta,
+  skillWarnings,
+  findSkillDir,
   installSkillFromDir,
   removeSkill,
 } = require('./skills');
+const { extractZip } = require('./zip');
+const { ExpertStore } = require('./expert-store');
+const { WorktreeStore } = require('./worktree-store');
 const { evaluateUpdate, pickNewestCommit } = require('./update-check');
 
 const IS_SMOKE =
@@ -110,7 +131,12 @@ let providerStore = null;
 let pricingStore = null;
 let scheduleStore = null;
 let scheduleManager = null;
+let expertStore = null;
+let worktreeStore = null;
 let usageFile = '';
+// 项目规范只允许写当前应用真正打开过的目录，避免渲染层传任意路径
+const knownProjectDirs = new Set();
+const pendingSkillImports = new Map();
 // 多个对话可以同时运行：key 由渲染进程生成，每个 key 对应一个独立的会话进程
 const sessions = new Map();
 let focusedKey = null;
@@ -304,6 +330,25 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
+}
+
+function worktreeApi() {
+  return require('./worktree');
+}
+
+function rememberProjectDir(dir) {
+  if (typeof dir !== 'string' || !dir) return;
+  try {
+    knownProjectDirs.add(fs.realpathSync(path.resolve(dir)));
+  } catch {
+    /* 目录不存在时忽略，等真正启动会话再记录 */
+  }
+}
+
+function requireKnownProjectDir(dir) {
+  const real = fs.realpathSync(path.resolve(String(dir || '')));
+  if (!knownProjectDirs.has(real)) throw new Error('只能编辑当前应用打开过的项目');
+  return real;
 }
 
 function emitScheduleChanged() {
@@ -980,13 +1025,12 @@ async function syncModelsDevPricing(force = false) {
 }
 
 // 自定义供应商常把 Claude 模型名映射到 1M 上下文模型（如 deepseek-flash）。
-// CLI 不认识这些模型名，自动压缩窗口会贴着 1M 硬上限；长回合里的工具结果可能在
-// 两次压缩检查之间把请求顶过硬上限。显式压到 700K，给 32K completion 和长回合留足余量；
-// 模型窗口更小时 CLI 会自动截断。
-const PROVIDER_AUTO_COMPACT_WINDOW = 700_000;
-
+// 默认把自动压缩窗口压到 700K，给 completion 和长回合留余量；可在会话设置里调整。
 function getProviderRuntime() {
   const active = providerStore ? providerStore.getActive() : null;
+  const autoCompactWindow = normalizeAutoCompactWindow(
+    store?.get().autoCompactWindow || DEFAULT_AUTO_COMPACT_WINDOW
+  );
   if (!active) {
     return {
       envOverrides: {},
@@ -995,7 +1039,7 @@ function getProviderRuntime() {
       providerPricing: null,
       providerMultiplier: 1,
       providerProfile: null,
-      providerSettings: null,
+      providerSettings: { autoCompactWindow },
     };
   }
   const env = buildProviderEnv(active.profile, active.key);
@@ -1013,7 +1057,7 @@ function getProviderRuntime() {
     // --settings/SDK 的 flag 层优先级高于用户 settings.json，用同一份 env 覆盖 CC Switch 配置
     providerSettings: {
       env: env.overrides,
-      autoCompactWindow: PROVIDER_AUTO_COMPACT_WINDOW,
+      autoCompactWindow,
     },
   };
 }
@@ -1173,6 +1217,13 @@ function scheduleTempCleanup(dir, attempts = 6) {
     }
   }, 800);
   timer.unref?.();
+}
+
+function dropPendingSkill(token) {
+  const entry = pendingSkillImports.get(token);
+  pendingSkillImports.delete(token);
+  if (entry?.tempDir) scheduleTempCleanup(entry.tempDir);
+  return entry;
 }
 
 function runGit(args, timeout = 180_000) {
@@ -1560,6 +1611,32 @@ function registerIpc() {
         defaultPath: store.get().cwd || app.getPath('home'),
       });
       if (result.canceled || result.filePaths.length === 0) return { ok: true, path: null };
+      rememberProjectDir(result.filePaths[0]);
+      return { ok: true, path: result.filePaths[0] };
+    })
+  );
+
+  ipcMain.handle(
+    'dialog:pick-skill-dir',
+    safe(async () => {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择技能目录（包含 SKILL.md）',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return { ok: true, path: null };
+      return { ok: true, path: result.filePaths[0] };
+    })
+  );
+
+  ipcMain.handle(
+    'dialog:pick-skill-archive',
+    safe(async () => {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择技能压缩包',
+        properties: ['openFile'],
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      if (result.canceled || result.filePaths.length === 0) return { ok: true, path: null };
       return { ok: true, path: result.filePaths[0] };
     })
   );
@@ -1667,6 +1744,7 @@ function registerIpc() {
         cwd: s.cwd,
         gitBranch: s.gitBranch,
       }));
+      for (const cwd of new Set(mapped.map((s) => s.cwd))) rememberProjectDir(cwd);
       return { ok: true, sessions: mapped };
     })
   );
@@ -1698,6 +1776,7 @@ function registerIpc() {
   ipcMain.handle(
     'session:history',
     safe(async ({ sessionId, dir }) => {
+      rememberProjectDir(dir);
       const { getSessionMessages } = await import('@anthropic-ai/claude-agent-sdk');
       const messages = await getSessionMessages(sessionId, {
         dir: dir || undefined,
@@ -1708,6 +1787,18 @@ function registerIpc() {
         .filter((item) => item.type === 'system' || !item.parent_tool_use_id)
         .map(trimHistoryMessage);
       return { ok: true, messages: kept };
+    })
+  );
+
+  ipcMain.handle(
+    'session:file-changes',
+    safe(async ({ sessionId, userMessageId } = {}) => {
+      const found = findSessionTranscript(app.getPath('home'), sessionId);
+      if (!found) return { ok: true, changes: [] };
+      return {
+        ok: true,
+        changes: readTurnFileChanges(found.file, userMessageId),
+      };
     })
   );
 
@@ -1847,10 +1938,120 @@ function registerIpc() {
   );
 
   ipcMain.handle(
+    'skills:inspect',
+    safe(async ({ sourceType = 'dir', path: sourcePath, subpath = '' } = {}) => {
+      const source = path.resolve(String(sourcePath || ''));
+      if (!source || !fs.existsSync(source)) throw new Error('选择的路径不存在');
+      const isZip = sourceType === 'zip' || /\.zip$/i.test(source);
+      let sourceRoot = source;
+      let tempDir = null;
+      if (isZip) {
+        tempDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'claudedesk-skill-zip-'));
+        await extractZip(source, tempDir);
+        sourceRoot = tempDir;
+      }
+      const skillDir = findSkillDir(sourceRoot, subpath);
+      if (!skillDir) throw new Error('没有找到 SKILL.md');
+      const meta = skillMeta(skillDir);
+      const token = randomUUID();
+      pendingSkillImports.set(token, { sourceRoot, skillDir, tempDir, createdAt: Date.now() });
+      const expiry = setTimeout(() => dropPendingSkill(token), 10 * 60 * 1000);
+      expiry.unref?.();
+      return {
+        ok: true,
+        token,
+        name: meta?.name || path.basename(skillDir),
+        description: meta?.description || '',
+        warnings: skillWarnings(skillDir),
+        relative: path.relative(sourceRoot, skillDir),
+        sourceType: isZip ? 'zip' : 'dir',
+      };
+    })
+  );
+
+  ipcMain.handle(
+    'skills:install-local',
+    safe(async ({ token } = {}) => {
+      const entry = pendingSkillImports.get(token);
+      if (!entry) throw new Error('导入已过期，请重新选择');
+      try {
+        const relative = entry.skillDir === entry.sourceRoot
+          ? ''
+          : path.relative(entry.sourceRoot, entry.skillDir);
+        return {
+          ok: true,
+          ...installSkillFromDir(app.getPath('home'), entry.sourceRoot, relative),
+        };
+      } finally {
+        dropPendingSkill(token);
+      }
+    })
+  );
+
+  ipcMain.handle(
     'skills:remove',
     safe(async ({ name } = {}) => {
       const result = removeSkill(app.getPath('home'), name);
       return { ok: true, ...result };
+    })
+  );
+
+  ipcMain.handle(
+    'worktree:list',
+    safe(async () => ({ ok: true, worktrees: worktreeStore ? worktreeStore.list() : [] }))
+  );
+
+  ipcMain.handle(
+    'worktree:summary',
+    safe(async ({ id } = {}) => {
+      const worktree = worktreeStore?.get(id);
+      if (!worktree) return { ok: false, error: '工作树不存在' };
+      return { ok: true, summary: await worktreeApi().worktreeSummary(worktree), worktree };
+    })
+  );
+
+  ipcMain.handle(
+    'worktree:apply',
+    safe(async ({ id } = {}) => {
+      const worktree = worktreeStore?.get(id);
+      if (!worktree) return { ok: false, error: '工作树不存在' };
+      const result = await worktreeApi().applyWorktree(worktree);
+      if (result.ok) worktreeStore.update(id, { lastAppliedAt: Date.now() });
+      return result;
+    })
+  );
+
+  ipcMain.handle(
+    'worktree:remove',
+    safe(async ({ id, force = false } = {}) => {
+      const worktree = worktreeStore?.get(id);
+      if (!worktree) return { ok: false, error: '工作树不存在' };
+      for (const manager of sessions.values()) {
+        if (path.resolve(manager.cwd || '') === path.resolve(worktree.path)) {
+          return { ok: false, error: '请先关闭使用这个工作树的会话' };
+        }
+      }
+      await worktreeApi().removeWorktree(worktree, { force: Boolean(force) });
+      worktreeStore.remove(id);
+      return { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'experts:list',
+    safe(async () => ({ ok: true, experts: expertStore ? expertStore.list() : [] }))
+  );
+
+  ipcMain.handle(
+    'experts:save',
+    safe(async (payload = {}) => ({ ok: true, expert: expertStore.save(payload) }))
+  );
+
+  ipcMain.handle(
+    'experts:remove',
+    safe(async ({ id } = {}) => {
+      const removed = expertStore.remove(id);
+      return removed ? { ok: true } : { ok: false, error: '专家不存在' };
     })
   );
 
@@ -2052,6 +2253,31 @@ function registerIpc() {
   );
 
   ipcMain.handle(
+    'project-rules:get',
+    safe(async ({ cwd, kind = 'root' } = {}) => {
+      const root = requireKnownProjectDir(cwd);
+      return { ok: true, cwd: root, ...readProjectRules(root, kind) };
+    })
+  );
+
+  ipcMain.handle(
+    'project-rules:save',
+    safe(async ({ cwd, kind = 'root', content } = {}) => {
+      const root = requireKnownProjectDir(cwd);
+      const result = writeProjectRules(root, kind, content);
+      return { ok: true, ...result };
+    })
+  );
+
+  ipcMain.handle(
+    'project-rules:list',
+    safe(async ({ cwd } = {}) => {
+      const root = requireKnownProjectDir(cwd);
+      return { ok: true, cwd: root, files: listProjectRuleFiles(root) };
+    })
+  );
+
+  ipcMain.handle(
     'session:start',
     safe(async ({ key, ...payload } = {}) => {
       if (!key) return { ok: false, error: '缺少会话标识' };
@@ -2059,33 +2285,99 @@ function registerIpc() {
       if (!manager) manager = createSessionManager(key);
       else await manager.close();
       focusedKey = key;
+      rememberProjectDir(payload?.cwd);
+      const expert =
+        expertStore && payload?.expertId ? expertStore.get(payload.expertId) : null;
+      const startPayload = expert
+        ? {
+            ...payload,
+            model:
+              payload.model && payload.model !== 'default' ? payload.model : expert.model,
+            permissionMode: payload.permissionMode || expert.permissionMode,
+            expertPrompt: expert.prompt,
+            expertSkills: expert.skills,
+          }
+        : { ...payload };
+      let startCwd = startPayload.cwd || store.get().cwd;
+      let worktree = null;
+      let warning = '';
+      if (startPayload.useWorktree !== false && startCwd) {
+        const { detectGit, createWorktree, removeWorktree } = worktreeApi();
+        const detected = await detectGit(startCwd);
+        if (detected.ok) {
+          try {
+            worktree = await createWorktree({
+              repoRoot: detected.repoRoot,
+              worktreesRoot: path.join(app.getPath('userData'), 'worktrees'),
+            });
+            worktreeStore.add(worktree);
+            startCwd = worktree.path;
+            rememberProjectDir(worktree.path);
+            rememberProjectDir(worktree.repoRoot);
+            if (detected.dirty) {
+              warning = '主仓库有未提交改动；工作树基于最后一次提交创建，不包含这些改动。';
+            }
+          } catch (err) {
+            warning = `创建工作树失败，已回退到本地目录：${err?.message || err}`;
+          }
+        }
+      }
+      startPayload.cwd = startCwd || undefined;
       const runtime = getProviderRuntime();
-      const result = await manager.start({ ...payload, ...runtime });
-      const patch = { cwd: payload?.cwd || store.get().cwd };
-      if (payload?.model) patch.model = payload.model;
+      const prefs = normalizeSessionPrefs({
+        model: startPayload?.model ?? store.get().model,
+        effortLevel: startPayload?.effortLevel ?? store.get().effortLevel,
+        autoCompactWindow:
+          startPayload?.autoCompactWindow ?? store.get().autoCompactWindow,
+      });
+      const result = await manager.start({ ...startPayload, ...prefs, ...runtime });
+      if (!result?.ok && worktree) {
+        try {
+          await require('./worktree').removeWorktree(worktree, { force: true });
+        } catch {
+          /* 保留记录供人工处理 */
+        }
+        worktreeStore.remove(worktree.id);
+        worktree = null;
+      }
+      const patch = { cwd: payload?.cwd || store.get().cwd, ...prefs };
       if (payload?.permissionMode) patch.permissionMode = payload.permissionMode;
       store.merge(patch);
-      return result;
+      return { ...result, cwd: startCwd || undefined, worktree, warning };
     })
   );
 
   ipcMain.handle(
     'session:resume',
-    safe(async ({ key, sessionId, cwd, model, permissionMode } = {}) => {
+    safe(async ({ key, sessionId, cwd, model, effortLevel, autoCompactWindow, permissionMode } = {}) => {
       if (!key) return { ok: false, error: '缺少会话标识' };
+      const worktree = worktreeStore?.findByPath(cwd);
+      if (worktree && !fs.existsSync(worktree.path)) {
+        return { ok: false, error: '这个会话的工作树已被删除，无法恢复历史；请从主仓库重新开始。' };
+      }
       let manager = sessions.get(key);
       if (!manager) manager = createSessionManager(key);
       else await manager.close();
       focusedKey = key;
+      rememberProjectDir(cwd);
       const runtime = getProviderRuntime();
+      const prefs = normalizeSessionPrefs({
+        model: model ?? store.get().model,
+        effortLevel: effortLevel ?? store.get().effortLevel,
+        autoCompactWindow: autoCompactWindow ?? store.get().autoCompactWindow,
+      });
       const result = await manager.start({
         cwd,
-        model,
         permissionMode,
         resume: sessionId,
+        ...prefs,
         ...runtime,
       });
-      store.merge({ cwd: cwd || store.get().cwd, lastSessionId: sessionId });
+      store.merge({
+        cwd: cwd || store.get().cwd,
+        lastSessionId: sessionId,
+        ...prefs,
+      });
       return result;
     })
   );
@@ -2120,6 +2412,34 @@ function registerIpc() {
     safe(async ({ key } = {}) => {
       const manager = getSessionManager(key);
       return manager ? manager.interrupt() : { ok: true };
+    })
+  );
+
+  ipcMain.handle(
+    'session:stop-task',
+    safe(async ({ key, taskId } = {}) => {
+      const manager = getSessionManager(key);
+      return manager ? manager.stopTask(taskId) : { ok: false, error: '会话未启动' };
+    })
+  );
+
+  ipcMain.handle(
+    'session:configure',
+    safe(async ({ key, model, effortLevel, autoCompactWindow } = {}) => {
+      const manager = getSessionManager(key);
+      const prefs = normalizeSessionPrefs({
+        model: model ?? store.get().model,
+        effortLevel: effortLevel ?? store.get().effortLevel,
+        autoCompactWindow: autoCompactWindow ?? store.get().autoCompactWindow,
+      });
+      const result = manager ? await manager.configure(prefs) : { ok: true };
+      if (result?.ok || result?.needsRestart) {
+        const sessionPrefs = { ...(store.get().sessionPrefs || {}) };
+        const prefsKey = manager?.sessionId || key;
+        if (prefsKey) sessionPrefs[prefsKey] = prefs;
+        store.merge({ ...prefs, sessionPrefs });
+      }
+      return result;
     })
   );
 
@@ -2327,6 +2647,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.yymy.claudedesk');
     store = new Store(app.getPath('userData'));
+    rememberProjectDir(store.get().cwd || app.getPath('home'));
     providerStore = new ProviderStore({
       dir: app.getPath('userData'),
       encrypt: (value) => {
@@ -2345,6 +2666,8 @@ if (!gotLock) {
     usageFile = path.join(app.getPath('userData'), 'usage.jsonl');
     pricingStore = new ModelsDevPricingStore(app.getPath('userData'));
     scheduleStore = new ScheduleStore({ dir: app.getPath('userData') });
+    expertStore = new ExpertStore({ dir: app.getPath('userData') });
+    worktreeStore = new WorktreeStore({ dir: app.getPath('userData') });
     scheduleManager = new ScheduleManager({
       store: scheduleStore,
       createSessionManager: () =>

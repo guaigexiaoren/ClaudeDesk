@@ -89,3 +89,20 @@ test('搜索按标题和目录过滤，搜索时不显示空目录', () => {
   const none = buildSessionGroups(sessions, [], 'C:\\work\\empty', { query: '不存在' });
   assert.equal(none.length, 0);
 });
+
+test('工作树会话归到主仓库分组并标注', () => {
+  const sessions = [
+    { sessionId: 'wt', cwd: 'C:\\work\\alpha-wt', lastModified: 10, createdAt: 10 },
+    { sessionId: 'local', cwd: 'C:\\work\\alpha', lastModified: 20, createdAt: 20 },
+  ];
+  const worktrees = new Map([
+    ['c:/work/alpha-wt', { repoRoot: 'C:\\work\\alpha' }],
+  ]);
+  const groups = buildSessionGroups(sessions, [], '', { worktrees });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].name, 'alpha · 工作树');
+  assert.deepEqual(
+    groups[0].sessions.map((session) => session.sessionId),
+    ['local', 'wt']
+  );
+});

@@ -5,6 +5,13 @@ import { buildSessionGroups } from './session-groups.js';
 import { formatDuration, formatStallLabel, formatSessionTime } from './format.js';
 import { createDraftStore } from './composer-drafts.js';
 import { buildContextRing, buildContextTip } from './context-budget.js';
+import { changeFromToolResult, mergeByFile } from './file-changes.js';
+import {
+  EFFORT_LEVELS,
+  CONTEXT_OPTIONS,
+  DEFAULT_AUTO_COMPACT_WINDOW,
+  normalizeSessionPrefs,
+} from '../electron/session-config.js';
 import {
   ticketTitle,
   buildPermissionTicket,
@@ -136,6 +143,9 @@ const state = {
   themeMode: 'system',
   sidebarCollapsed: false,
   model: 'default',
+  effortLevel: '',
+  autoCompactWindow: DEFAULT_AUTO_COMPACT_WINDOW,
+  prefsByKey: new Map(),
   permissionMode: 'default',
   sessionId: null,
   sessionActive: false,
@@ -192,6 +202,22 @@ const state = {
   envLoading: false,
   globalRulesLoadedContent: '',
   globalRulesLoading: false,
+  skillLocal: { sourceType: 'dir', path: '', token: '' },
+  skillPanelView: 'list',
+  skillSource: 'git',
+  experts: [],
+  expertEditingId: '',
+  pendingExpertId: '',
+  worktrees: [],
+  worktreeByPath: new Map(),
+  projectRulesLoadedContent: '',
+  projectRulesLoadedCwd: '',
+  projectRulesLoadedKind: '',
+  projectRulesLoading: false,
+  projectRulesLoadToken: 0,
+  projectRulesRequestCwd: '',
+  projectRulesRequestKind: '',
+  projectRulesPromptTarget: '',
   permissionQueue: [],
   currentPermission: null,
   currentQuestion: null,
@@ -224,6 +250,12 @@ const state = {
   ticketSubmitting: null,
   trashSelected: new Set(),
   trashDeleting: false,
+  tasksByKey: new Map(),
+  todosByKey: new Map(),
+  taskView: 'current',
+  changesByKey: new Map(),
+  changesTurnByKey: new Map(),
+  changesContext: null,
   planReviewTicket: null,
   planReviewSubmitting: false,
   planWriteByKey: new Map(),
@@ -244,6 +276,12 @@ const $ = (id) => document.getElementById(id);
 const els = {
   messages: $('messages'),
   planReview: $('plan-review'),
+  changesModal: $('changes-modal'),
+  changesMeta: $('changes-meta'),
+  changesBody: $('changes-body'),
+  changesStatus: $('changes-status'),
+  changesClose: $('changes-close'),
+  changesRewind: $('changes-rewind'),
   planReviewModal: $('plan-review-modal'),
   planReviewTitle: $('plan-review-title'),
   planReviewMeta: $('plan-review-meta'),
@@ -287,6 +325,12 @@ const els = {
   trashClose: $('trash-close'),
   openSchedule: $('open-schedule'),
   scheduleModal: $('schedule-modal'),
+  taskCenterCount: $('task-center-count'),
+  approvalCenterCount: $('approval-center-count'),
+  taskList: $('task-list'),
+  taskEmpty: $('task-empty'),
+  approvalList: $('approval-list'),
+  approvalEmpty: $('approval-empty'),
   schedulePlanCount: $('schedule-plan-count'),
   scheduleRunCount: $('schedule-run-count'),
   scheduleRunning: $('schedule-running'),
@@ -318,6 +362,14 @@ const els = {
   scheduleFormSave: $('schedule-form-save'),
   scheduleStatus: $('schedule-status'),
   scheduleClose: $('schedule-close'),
+  modelButton: $('model-button'),
+  modelLabel: $('model-label'),
+  modelMenu: $('model-menu'),
+  modelOptions: $('model-options'),
+  effortOptions: $('effort-options'),
+  contextOptions: $('context-options'),
+  modelCustomInput: $('model-custom-input'),
+  modelCustomApply: $('model-custom-apply'),
   permissionButton: $('permission-button'),
   permissionMenu: $('permission-menu'),
   permissionLabel: $('permission-label'),
@@ -345,8 +397,16 @@ const els = {
   mcpList: $('mcp-list'),
   mcpRefresh: $('mcp-refresh'),
   conciseMode: $('concise-mode'),
+  worktreeIsolation: $('worktree-isolation'),
   globalRulesText: $('global-rules-text'),
   globalRulesSave: $('global-rules-save'),
+  projectRulesCwd: $('project-rules-cwd'),
+  projectRulesKind: $('project-rules-kind'),
+  projectRulesText: $('project-rules-text'),
+  projectRulesSave: $('project-rules-save'),
+  projectRulesReload: $('project-rules-reload'),
+  projectRulesStatus: $('project-rules-status'),
+  projectRulesFiles: $('project-rules-files'),
   globalRulesReload: $('global-rules-reload'),
   globalRulesStatus: $('global-rules-status'),
   envSummary: $('env-summary'),
@@ -401,9 +461,36 @@ const els = {
   mcpRemoteFields: $('mcp-remote-fields'),
   skillsRootLabel: $('skills-root'),
   skillsList: $('skills-list'),
+  skillListView: $('skill-list-view'),
+  skillAdd: $('skill-add'),
+  skillAddMenu: $('skill-add-menu'),
+  skillAddInstall: $('skill-add-install'),
+  skillAddExpert: $('skill-add-expert'),
   skillForm: $('skill-form'),
+  skillCancel: $('skill-cancel'),
+  skillSourceSwitch: $('skill-source-switch'),
+  skillGitFields: $('skill-git-fields'),
+  skillLocalFields: $('skill-local-fields'),
   skillRepo: $('skill-repo'),
   skillSubpath: $('skill-subpath'),
+  skillLocalPath: $('skill-local-path'),
+  skillPickDir: $('skill-pick-dir'),
+  skillPickZip: $('skill-pick-zip'),
+  skillInspect: $('skill-inspect'),
+  skillLocalPreview: $('skill-local-preview'),
+  skillLocalInstall: $('skill-local-install'),
+  skillLocalStatus: $('skill-local-status'),
+  expertForm: $('expert-form'),
+  expertFormTitle: $('expert-form-title'),
+  expertName: $('expert-name'),
+  expertModel: $('expert-model'),
+  expertPermission: $('expert-permission'),
+  expertSkills: $('expert-skills'),
+  expertPrompt: $('expert-prompt'),
+  expertFormError: $('expert-form-error'),
+  expertSave: $('expert-save'),
+  expertCancel: $('expert-cancel'),
+  expertList: $('expert-list'),
   skillFormError: $('skill-form-error'),
   skillInstall: $('skill-install'),
   sessionSearch: $('session-search'),
@@ -928,12 +1015,12 @@ function addMessageActions(wrap, uuid, time = 0) {
   fork.title = '从这条消息分叉出一个新会话';
   fork.addEventListener('click', () => forkFromMessage(uuid));
 
-  const rewind = document.createElement('button');
-  rewind.textContent = '回滚文件';
-  rewind.title = '把文件恢复到这条消息时的状态';
-  rewind.addEventListener('click', () => rewindFilesTo(uuid));
+  const changes = document.createElement('button');
+  changes.textContent = '本轮变更';
+  changes.title = '查看这一轮修改了哪些文件';
+  changes.addEventListener('click', () => openChangesModal(uuid));
 
-  actions.append(fork, rewind);
+  actions.append(fork, changes);
   wrap.prepend(actions);
 }
 
@@ -967,28 +1054,165 @@ async function forkFromMessage(uuid) {
   });
 }
 
-async function rewindFilesTo(uuid) {
-  if (state.running || state.sending) {
-    showError('请先停止当前回合再回滚');
+/* ---------------- 本轮变更 ---------------- */
+
+function changesStatsText(changes) {
+  const additions = changes.reduce((sum, item) => sum + (item.additions || 0), 0);
+  const deletions = changes.reduce((sum, item) => sum + (item.deletions || 0), 0);
+  return `+${additions} / -${deletions}`;
+}
+
+function normalizeChangeFiles(changes) {
+  const list = changes || [];
+  if (list.every((item) => Array.isArray(item.patches))) return list;
+  return mergeByFile(list);
+}
+
+function renderChangesWindow(changes, dryRun) {
+  const files = normalizeChangeFiles(changes);
+  const dryFiles = Array.isArray(dryRun?.filesChanged) ? dryRun.filesChanged : [];
+  const known = new Set(files.map((item) => item.filePath));
+  for (const filePath of dryFiles) {
+    if (known.has(filePath)) continue;
+    files.push({ filePath, patches: [], additions: 0, deletions: 0, dry: true });
+  }
+  els.changesMeta.textContent = `${files.length} 个文件 · ${changesStatsText(files)}${
+    dryRun?.canRewind === false && dryRun?.error ? ` · ${dryRun.error}` : ''
+  }`;
+  els.changesBody.replaceChildren();
+  if (files.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'changes-empty';
+    empty.textContent = '本轮没有检测到文件改动。';
+    els.changesBody.appendChild(empty);
+  }
+  for (const file of files) {
+    const card = document.createElement('article');
+    card.className = 'changes-file';
+    const head = document.createElement('div');
+    head.className = 'changes-file-head';
+    const pathEl = document.createElement('span');
+    pathEl.className = 'changes-file-path';
+    pathEl.textContent = file.filePath;
+    const add = document.createElement('span');
+    add.className = 'changes-stat add';
+    add.textContent = `+${file.additions || 0}`;
+    const del = document.createElement('span');
+    del.className = 'changes-stat del';
+    del.textContent = `-${file.deletions || 0}`;
+    head.append(pathEl, add, del);
+    card.appendChild(head);
+
+    for (const patch of file.patches || []) {
+      for (const hunk of patch.hunks || []) {
+        const hunkHead = document.createElement('div');
+        hunkHead.className = 'changes-hunk-head';
+        hunkHead.textContent = `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`;
+        const lines = document.createElement('pre');
+        lines.className = 'changes-lines';
+        for (const line of hunk.lines || []) {
+          const row = document.createElement('span');
+          row.className = `changes-line ${
+            line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx'
+          }`;
+          row.textContent = line || ' ';
+          lines.appendChild(row);
+        }
+        card.append(hunkHead, lines);
+      }
+    }
+    if (file.dry && (!file.patches || file.patches.length === 0)) {
+      const note = document.createElement('div');
+      note.className = 'changes-hunk-head';
+      note.textContent = '这个文件由命令或其他工具修改，无法逐行预览。';
+      card.appendChild(note);
+    }
+    els.changesBody.appendChild(card);
+  }
+
+  const filesChanged = dryFiles.length || files.length;
+  const canRewind = Boolean(dryRun?.canRewind) && filesChanged > 0;
+  els.changesRewind.disabled = !canRewind || state.running || state.sending;
+  els.changesStatus.textContent = dryRun
+    ? canRewind
+      ? `可回滚 ${filesChanged} 个文件（+${dryRun.insertions ?? 0} / -${dryRun.deletions ?? 0}）`
+      : dryRun.error || '这个回合没有可用于回滚的文件快照'
+    : '只读预览：当前会话不可回滚';
+}
+
+async function openChangesModal(userMessageId) {
+  const key = state.activeKey;
+  const sessionId = state.keyToSession.get(key) || state.sessionId;
+  if (!key || !sessionId || !userMessageId) {
+    showError('当前会话没有可读取的变更');
     return;
   }
+  state.changesContext = { key, sessionId, userMessageId };
+  els.changesModal.hidden = false;
+  els.changesMeta.textContent = '正在读取改动…';
+  els.changesBody.replaceChildren();
+  els.changesStatus.textContent = '';
+  els.changesRewind.disabled = true;
+
+  const liveTurn = state.changesTurnByKey.get(key) === userMessageId;
+  let changes = liveTurn ? normalizeChangeFiles(state.changesByKey.get(key) || []) : [];
+  try {
+    if (!liveTurn) {
+      const result = await window.desk.getFileChanges({ sessionId, userMessageId });
+      if (result?.ok) changes = result.changes || [];
+    }
+  } catch {
+    /* 历史读取失败时仍尝试展示 dryRun 文件列表 */
+  }
+  if (state.changesContext?.userMessageId !== userMessageId) return;
+
+  let dryRun = null;
+  try {
+    const result = await window.desk.rewindFiles({
+      key,
+      userMessageId,
+      dryRun: true,
+    });
+    if (result?.ok) dryRun = result.result || null;
+    else dryRun = { canRewind: false, error: result?.error || '无法读取回滚信息' };
+  } catch (error) {
+    dryRun = { canRewind: false, error: error?.message || '无法读取回滚信息' };
+  }
+  if (state.changesContext?.userMessageId !== userMessageId) return;
+  state.changesContext.dryRun = dryRun;
+  renderChangesWindow(changes, dryRun);
+}
+
+function closeChangesModal() {
+  els.changesModal.hidden = true;
+  state.changesContext = null;
+}
+
+async function rewindFromChangesModal() {
+  const context = state.changesContext;
+  if (!context || state.running || state.sending) return;
   if (!window.confirm('把文件恢复到这条消息时的状态？对话记录不会被删除。')) return;
-
-  const result = await window.desk.rewindFiles({ key: state.activeKey, userMessageId: uuid });
+  els.changesRewind.disabled = true;
+  els.changesStatus.textContent = '正在回滚…';
+  const result = await window.desk.rewindFiles({
+    key: context.key,
+    userMessageId: context.userMessageId,
+  });
   if (!result?.ok) {
-    showError(result?.error || '回滚失败');
+    els.changesStatus.textContent = result?.error || '回滚失败';
+    els.changesRewind.disabled = false;
     return;
   }
-
   const info = result.result || {};
   if (!info.canRewind) {
-    showError(info.error || '这个会话没有可用于回滚的文件快照');
+    els.changesStatus.textContent = info.error || '这个回合没有可用快照';
     return;
   }
   const files = Array.isArray(info.filesChanged) ? info.filesChanged.length : 0;
   appendNotice(
     `已回滚文件：${files} 个（+${info.insertions ?? 0} / -${info.deletions ?? 0}）`
   );
+  closeChangesModal();
 }
 
 function clearInsertBadges() {
@@ -1590,6 +1814,16 @@ function handleAssistant(message) {
 }
 
 function handleUser(message) {
+  const key = state.activeKey;
+  const rawResult = message.toolUseResult || message.tool_use_result;
+  if (key && rawResult) {
+    const change = changeFromToolResult(rawResult);
+    if (change) {
+      const list = state.changesByKey.get(key) || [];
+      list.push(change);
+      state.changesByKey.set(key, list);
+    }
+  }
   if (message.parent_tool_use_id) return;
   const content = message.message?.content;
   if (Array.isArray(content)) {
@@ -1854,9 +2088,301 @@ function handleSystem(message) {
   }
 }
 
+/* ---------------- 任务中心数据 ---------------- */
+
+const TASK_STATUS_TEXT = {
+  pending: '等待中',
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败',
+  killed: '已停止',
+  stopped: '已停止',
+  paused: '已暂停',
+};
+
+const TASK_TYPE_TEXT = {
+  local_agent: '子代理',
+  local_bash: '后台命令',
+  local_workflow: '工作流',
+  mcp_task: 'MCP 任务',
+  main_session: '主会话',
+};
+
+function taskMapFor(key) {
+  if (!state.tasksByKey.has(key)) state.tasksByKey.set(key, new Map());
+  return state.tasksByKey.get(key);
+}
+
+function upsertTask(key, taskId, patch) {
+  if (!key || !taskId) return;
+  const map = taskMapFor(key);
+  const current = map.get(taskId) || { taskId, startedAt: Date.now() };
+  map.set(taskId, { ...current, ...patch, updatedAt: Date.now() });
+}
+
+function captureTaskMessage(key, message) {
+  if (!key || !message) return;
+  if (message.type === 'assistant') {
+    const blocks = message.message?.content;
+    if (!Array.isArray(blocks)) return;
+    for (const block of blocks) {
+      if (block?.type !== 'tool_use' || block.name !== 'TodoWrite') continue;
+      if (!Array.isArray(block.input?.todos)) continue;
+      state.todosByKey.set(key, { todos: block.input.todos, updatedAt: Date.now() });
+      scheduleTaskCenterRender();
+    }
+    return;
+  }
+  if (message.type !== 'system') return;
+  const taskId = message.task_id || '';
+  if (message.subtype === 'task_started') {
+    upsertTask(key, taskId, {
+      taskId,
+      runId: message.run_id || '',
+      taskType: message.task_type || '',
+      description: message.description || '',
+      subagentType: message.subagent_type || '',
+      parentTaskId: message.parent_task_id || '',
+      background: Boolean(message.is_backgrounded),
+      ambient: Boolean(message.ambient),
+      status: 'running',
+      startedAt: Date.now(),
+    });
+  } else if (message.subtype === 'task_progress') {
+    upsertTask(key, taskId, {
+      description: message.description || undefined,
+      subagentType: message.subagent_type || undefined,
+      summary: message.summary || '',
+      usage: message.usage || undefined,
+      status: 'running',
+    });
+  } else if (message.subtype === 'task_updated') {
+    const patch = message.patch || {};
+    upsertTask(key, taskId, {
+      status: patch.status || undefined,
+      description: patch.description || undefined,
+      background:
+        patch.is_backgrounded === undefined ? undefined : Boolean(patch.is_backgrounded),
+    });
+  } else if (message.subtype === 'task_notification') {
+    upsertTask(key, taskId, {
+      status: message.status || 'completed',
+      summary: message.summary || '',
+      outputFile: message.output_file || '',
+      usage: message.usage || undefined,
+      finishedAt: Date.now(),
+    });
+  } else if (message.subtype === 'background_tasks_changed') {
+    if (!Array.isArray(message.tasks)) return;
+    const live = new Set(message.tasks.map((task) => task.task_id).filter(Boolean));
+    for (const [id, record] of taskMapFor(key)) {
+      if (record.background && record.status === 'running' && !live.has(id)) {
+        upsertTask(key, id, { status: 'completed', finishedAt: Date.now() });
+      }
+    }
+    for (const task of message.tasks) {
+      upsertTask(key, task.task_id, {
+        taskType: task.task_type || '',
+        subagentType: task.subagent_type || '',
+        description: task.description || '',
+        parentTaskId: task.parent_task_id || '',
+        background: true,
+        ambient: Boolean(task.ambient),
+        status: 'running',
+      });
+    }
+  } else {
+    return;
+  }
+  scheduleTaskCenterRender();
+}
+
+let taskCenterRenderFrame = 0;
+function scheduleTaskCenterRender() {
+  if (taskCenterRenderFrame) return;
+  taskCenterRenderFrame = requestAnimationFrame(() => {
+    taskCenterRenderFrame = 0;
+    if (!els.scheduleModal.hidden && state.schedule.tab === 'tasks') renderTaskCenter();
+    updateTaskCenterCounts();
+  });
+}
+
+function updateTaskCenterCounts() {
+  if (els.taskCenterCount) {
+    const activeKey = state.activeKey;
+    const todos = activeKey ? state.todosByKey.get(activeKey)?.todos || [] : [];
+    const tasks = activeKey ? [...taskMapFor(activeKey).values()] : [];
+    const count =
+      todos.filter((todo) => todo.status !== 'completed').length +
+      tasks.filter((task) => task && task.status === 'running' && !task.ambient).length;
+    els.taskCenterCount.textContent = String(count);
+  }
+  if (els.approvalCenterCount) {
+    let count = 0;
+    for (const list of state.ticketQueueByKey.values()) {
+      count += list.filter((ticket) => ticket.status === 'pending').length;
+    }
+    els.approvalCenterCount.textContent = String(count);
+  }
+}
+
+function taskSessionTitle(key) {
+  const sessionId = state.keyToSession.get(key);
+  const session = state.sessions.find((item) => item.sessionId === sessionId);
+  return session?.title || state.keyTitles.get(key) || '会话';
+}
+
+function openTaskSession(key) {
+  const sessionId = state.keyToSession.get(key);
+  const session = state.sessions.find((item) => item.sessionId === sessionId);
+  closeScheduleModal();
+  if (session) resumeSession(session);
+}
+
+function taskRecordRows() {
+  const keys =
+    state.taskView === 'all'
+      ? [...new Set([...state.tasksByKey.keys(), ...state.todosByKey.keys()])]
+      : state.activeKey
+        ? [state.activeKey]
+        : [];
+  const rows = [];
+  for (const key of keys) {
+    const todos = state.todosByKey.get(key)?.todos || [];
+    for (const [index, todo] of todos.entries()) {
+      rows.push({
+        kind: 'todo',
+        key,
+        id: `${key}:todo:${index}`,
+        title: todo.content || todo.activeForm || '待办事项',
+        status: todo.status || 'pending',
+        meta: todo.activeForm || '',
+      });
+    }
+    for (const task of taskMapFor(key).values()) {
+      if (!task.ambient) rows.push({ kind: 'task', key, ...task });
+    }
+  }
+  return rows;
+}
+
+function renderTaskCenter() {
+  if (!els.taskList) return;
+  for (const button of document.querySelectorAll('[data-task-view]')) {
+    button.classList.toggle('active', button.dataset.taskView === state.taskView);
+  }
+  const rows = taskRecordRows().sort((a, b) => {
+    const active = (row) => (row.status === 'running' || row.status === 'in_progress' ? 1 : 0);
+    return active(b) - active(a) || (a.startedAt || 0) - (b.startedAt || 0);
+  });
+  els.taskList.replaceChildren();
+  els.taskEmpty.hidden = rows.length > 0;
+  for (const row of rows) {
+    const el = document.createElement('div');
+    el.className = `task-center-row ${row.kind}`;
+    const icon = document.createElement('span');
+    icon.className = `task-center-icon ${row.status || ''}`;
+    icon.textContent = row.kind === 'todo' ? '☑' : '◈';
+    const main = document.createElement('div');
+    main.className = 'task-center-main';
+    const title = document.createElement('span');
+    title.className = 'task-center-title';
+    title.textContent = row.title || row.description || '未命名任务';
+    const meta = document.createElement('span');
+    meta.className = 'task-center-meta';
+    const parts = [];
+    if (state.taskView === 'all') parts.push(taskSessionTitle(row.key));
+    if (row.kind === 'task') {
+      parts.push(TASK_TYPE_TEXT[row.taskType] || row.subagentType || '任务');
+      if (row.summary) parts.push(row.summary);
+    } else if (row.meta) {
+      parts.push(row.meta);
+    }
+    meta.textContent = parts.join(' · ');
+    main.append(title, meta);
+    const status = document.createElement('span');
+    status.className = `task-center-status ${row.status || ''}`;
+    status.textContent = TASK_STATUS_TEXT[row.status] || row.status || '';
+    el.append(icon, main, status);
+    if (row.kind === 'task' && row.status === 'running') {
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.className = 'ghost-button small-button';
+      stop.textContent = '停止';
+      stop.addEventListener('click', async () => {
+        stop.disabled = true;
+        const result = await window.desk.stopTask({ key: row.key, taskId: row.taskId });
+        if (!result?.ok) stop.disabled = false;
+      });
+      el.append(stop);
+    }
+    if (row.key !== state.activeKey) {
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'ghost-button small-button';
+      go.textContent = '打开';
+      go.addEventListener('click', () => openTaskSession(row.key));
+      el.append(go);
+    }
+    els.taskList.append(el);
+  }
+  updateTaskCenterCounts();
+}
+
+function approvalRows() {
+  const rows = [];
+  for (const [key, list] of state.ticketQueueByKey) {
+    for (const ticket of list) {
+      if (ticket.status !== 'pending') continue;
+      rows.push({
+        key,
+        id: ticket.id,
+        kind: ticket.kind,
+        title: ticketTitle(ticket),
+        session: taskSessionTitle(key),
+      });
+    }
+  }
+  return rows;
+}
+
+function renderApprovalCenter() {
+  if (!els.approvalList) return;
+  const rows = approvalRows();
+  els.approvalList.replaceChildren();
+  els.approvalEmpty.hidden = rows.length > 0;
+  for (const row of rows) {
+    const el = document.createElement('div');
+    el.className = 'task-center-row approval';
+    const icon = document.createElement('span');
+    icon.className = 'task-center-icon waiting';
+    icon.textContent = '!';
+    const main = document.createElement('div');
+    main.className = 'task-center-main';
+    const title = document.createElement('span');
+    title.className = 'task-center-title';
+    title.textContent = row.title;
+    const meta = document.createElement('span');
+    meta.className = 'task-center-meta';
+    meta.textContent = `${row.session} · ${
+      row.kind === 'plan' ? '计划审批' : row.kind === 'question' ? '提问' : '权限'
+    }`;
+    main.append(title, meta);
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'ghost-button small-button';
+    go.textContent = '处理';
+    go.addEventListener('click', () => openTaskSession(row.key));
+    el.append(icon, main, go);
+    els.approvalList.append(el);
+  }
+  updateTaskCenterCounts();
+}
+
 /** 所有会话的事件都从这里进来：后台会话只更新状态灯，不渲染到当前对话。 */
 function handleSessionEvent(key, message) {
   if (!key || !message || state.closedKeys.has(key)) return;
+  captureTaskMessage(key, message);
   // 会话有新内容后历史缓存就过期了，切回来时重新读取
   if (
     message.type === 'assistant' ||
@@ -2433,6 +2959,7 @@ function setCwd(dir, persist = true, refresh = persist) {
   els.settingsCwd.textContent = dir || '未选择';
   if (persist && changed) window.desk.saveSettings({ cwd: dir });
   if (refresh) refreshSessions(true);
+  if (changed) syncProjectRulesPanel();
 }
 
 /* ---------------- 权限模式 ---------------- */
@@ -2457,6 +2984,144 @@ function renderPermissionMode(mode) {
   els.permissionLabel.textContent = info.label;
   for (const option of els.permissionMenu.querySelectorAll('.permission-option')) {
     option.classList.toggle('selected', option.dataset.mode === info.value);
+  }
+}
+
+/* ---------------- 模型 / 思考强度 / 上下文 ---------------- */
+
+const EFFORT_LABELS = {
+  '': '默认',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '很高',
+  max: '最高',
+};
+
+function currentSessionPrefs() {
+  return normalizeSessionPrefs({
+    model: state.model,
+    effortLevel: state.effortLevel,
+    autoCompactWindow: state.autoCompactWindow,
+  });
+}
+
+function applySessionPrefs(key) {
+  const fallback = normalizeSessionPrefs({
+    model: state.settings?.model || state.model,
+    effortLevel: state.settings?.effortLevel || state.effortLevel,
+    autoCompactWindow: state.settings?.autoCompactWindow || state.autoCompactWindow,
+  });
+  const prefs = key && state.prefsByKey.get(key) ? state.prefsByKey.get(key) : fallback;
+  state.model = prefs.model;
+  state.effortLevel = prefs.effortLevel;
+  state.autoCompactWindow = prefs.autoCompactWindow;
+  renderModelControl();
+}
+
+function renderModelControl() {
+  if (!els.modelLabel) return;
+  const model = state.model && state.model !== 'default' ? state.model : '默认';
+  const effort = EFFORT_LABELS[state.effortLevel] || '默认';
+  const context = `${Math.round(state.autoCompactWindow / 1000)}K`;
+  els.modelLabel.textContent = model.length > 18 ? `${model.slice(0, 17)}…` : model;
+  els.modelButton.title = `模型：${model} · 思考：${effort} · 压缩：${context}`;
+  els.modelCustomInput.value = state.model && state.model !== 'default' ? state.model : '';
+}
+
+function renderModelChoice(container, entries, current, onSelect) {
+  container.replaceChildren();
+  for (const entry of entries) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'model-option';
+    if (entry.value === current) button.classList.add('selected');
+    const label = document.createElement('span');
+    label.textContent = entry.label;
+    const check = document.createElement('span');
+    check.className = 'model-option-check';
+    check.textContent = entry.value === current ? '✓' : '';
+    button.append(label, check);
+    button.addEventListener('click', () => onSelect(entry.value));
+    container.appendChild(button);
+  }
+}
+
+function modelEntriesFromProviders() {
+  const entries = [{ value: 'default', label: '默认（供应商映射）' }];
+  const seen = new Set();
+  const profiles = Array.isArray(state.providers?.profiles) ? state.providers.profiles : [];
+  const active = profiles.find((profile) => profile.id === state.providers?.activeId);
+  const models = active?.models || {};
+  for (const [key, value] of Object.entries(models)) {
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    entries.push({ value, label: `${key[0].toUpperCase()}${key.slice(1)} · ${value}` });
+  }
+  return entries;
+}
+
+async function renderModelMenu() {
+  if (!state.providersLoaded) {
+    try {
+      await refreshProviders();
+    } catch {
+      /* 无供应商时只显示默认模型 */
+    }
+  }
+  const modelEntries = modelEntriesFromProviders();
+  renderModelChoice(els.modelOptions, modelEntries, state.model, (value) =>
+    updateSessionPrefs({ model: value })
+  );
+  renderModelChoice(
+    els.effortOptions,
+    [{ value: '', label: '默认' }, ...EFFORT_LEVELS.map((value) => ({
+      value,
+      label: EFFORT_LABELS[value] || value,
+    }))],
+    state.effortLevel,
+    (value) => updateSessionPrefs({ effortLevel: value })
+  );
+  renderModelChoice(
+    els.contextOptions,
+    CONTEXT_OPTIONS.map((value) => ({
+      value,
+      label: value >= 1_000_000 ? '1M' : `${Math.round(value / 1000)}K`,
+    })),
+    state.autoCompactWindow,
+    (value) => updateSessionPrefs({ autoCompactWindow: Number(value) })
+  );
+}
+
+async function openModelMenu() {
+  await renderModelMenu();
+  els.modelMenu.hidden = false;
+}
+
+function closeModelMenu() {
+  els.modelMenu.hidden = true;
+}
+
+async function updateSessionPrefs(patch) {
+  const prefs = normalizeSessionPrefs({ ...currentSessionPrefs(), ...patch });
+  state.model = prefs.model;
+  state.effortLevel = prefs.effortLevel;
+  state.autoCompactWindow = prefs.autoCompactWindow;
+  if (state.activeKey) state.prefsByKey.set(state.activeKey, prefs);
+  state.settings = { ...state.settings, ...prefs };
+  renderModelControl();
+  closeModelMenu();
+  let result = null;
+  try {
+    result = await window.desk.configureSession({ key: state.activeKey, ...prefs });
+  } catch (error) {
+    showError(error?.message || '保存模型设置失败');
+    return;
+  }
+  if (result?.needsRestart) {
+    appendNotice('模型设置已保存；当前会话无法热切换，重新打开会话后生效。');
+  } else if (result && result.ok === false && result.error) {
+    showError(result.error);
   }
 }
 
@@ -2662,6 +3327,7 @@ async function checkForUpdates(force = false) {
 
 function switchSettingsTab(tab) {
   if (tab === 'usage') tab = 'general';
+  const previousTab = state.settingsTab;
   state.settingsTab = tab;
   for (const button of document.querySelectorAll('[data-settings-tab]')) {
     button.classList.toggle('active', button.dataset.settingsTab === tab);
@@ -2678,9 +3344,13 @@ function switchSettingsTab(tab) {
     setFormError(els.mcpFormError, '');
     refreshMcp();
   }
+  if (tab === 'project-rules') {
+    syncProjectRulesPanel({ force: true });
+  }
   if (tab === 'skills') {
-    setFormError(els.skillFormError, '');
+    if (previousTab !== 'skills') resetSkillPanelView();
     refreshSkills();
+    refreshExperts();
   }
   if (tab === 'about' && !updateChecked) checkForUpdates();
 }
@@ -2822,6 +3492,7 @@ function renderSessionGroups() {
   const groups = buildSessionGroups(state.sessions, state.settings.trash || [], state.cwd, {
     pinned: state.settings.pinned || [],
     query: state.searchQuery,
+    worktrees: state.worktreeByPath,
   });
   els.sessionList.innerHTML = '';
 
@@ -3074,6 +3745,10 @@ function openSessionMenu(session, x, y) {
     ['导出为 Markdown', 'export'],
     ['移到回收站', 'trash'],
   ];
+  const worktree = worktreeForSession(session);
+  if (worktree) {
+    items.splice(3, 0, ['应用工作树改动', 'worktree-apply'], ['删除工作树', 'worktree-remove']);
+  }
   for (const [label, action] of items) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -4152,8 +4827,11 @@ function renderSchedule() {
     els.scheduleRunning.hidden = !running;
     els.scheduleRunning.textContent = running ? `正在运行：${running.scheduleName}` : '';
   }
-  if (tab === 'plans') renderScheduleList();
+  if (tab === 'tasks') renderTaskCenter();
+  else if (tab === 'approvals') renderApprovalCenter();
+  else if (tab === 'plans') renderScheduleList();
   else if (tab === 'runs') renderScheduleRuns();
+  updateTaskCenterCounts();
 }
 
 function renderScheduleList() {
@@ -4288,17 +4966,18 @@ function renderScheduleRuns() {
   }
 }
 
-async function openScheduleModal({ tab = 'plans', scheduleId = '' } = {}) {
+async function openScheduleModal({ tab = 'tasks', scheduleId = '' } = {}) {
   els.settingsModal.hidden = true;
   els.usageModal.hidden = true;
   els.trashModal.hidden = true;
-  state.schedule.tab = tab === 'runs' ? 'runs' : 'plans';
+  state.schedule.tab = ['tasks', 'approvals', 'plans', 'runs'].includes(tab) ? tab : 'tasks';
   state.schedule.formVisible = false;
   state.schedule.editingId = '';
   state.schedule.runFilter = scheduleId || state.schedule.runFilter || '';
   els.scheduleModal.hidden = false;
   setScheduleStatus('');
   renderSchedule();
+  updateTaskCenterCounts();
   try {
     await loadScheduleData();
   } catch (error) {
@@ -4514,6 +5193,109 @@ async function removeMcp(name) {
 
 /* ---------------- 技能管理 ---------------- */
 
+function closeSkillAddMenu({ restoreFocus = false } = {}) {
+  if (els.skillAddMenu.hidden) return;
+  els.skillAddMenu.hidden = true;
+  els.skillAdd.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) els.skillAdd.focus();
+}
+
+function toggleSkillAddMenu() {
+  const open = els.skillAddMenu.hidden;
+  els.skillAddMenu.hidden = !open;
+  els.skillAdd.setAttribute('aria-expanded', String(open));
+  if (open) els.skillAddInstall.focus();
+}
+
+function setSkillSource(source) {
+  const next = ['git', 'dir', 'zip'].includes(source) ? source : 'git';
+  if (next !== 'git') {
+    if (state.skillLocal.path && state.skillLocal.sourceType !== next) {
+      state.skillLocal = { sourceType: next, path: '', token: '' };
+      els.skillLocalPath.value = '';
+      els.skillLocalPreview.hidden = true;
+      els.skillLocalPreview.textContent = '';
+      els.skillLocalInstall.disabled = true;
+      els.skillLocalStatus.textContent = '已切换来源，请重新选择';
+    } else {
+      state.skillLocal.sourceType = next;
+    }
+  }
+  state.skillSource = next;
+  for (const button of els.skillSourceSwitch.querySelectorAll('[data-skill-source]')) {
+    const active = button.dataset.skillSource === next;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  const isGit = next === 'git';
+  els.skillGitFields.hidden = !isGit;
+  els.skillLocalFields.hidden = isGit;
+  els.skillInstall.hidden = !isGit;
+  els.skillLocalInstall.hidden = isGit;
+  els.skillPickDir.hidden = next !== 'dir';
+  els.skillPickZip.hidden = next !== 'zip';
+  setFormError(els.skillFormError, '');
+}
+
+function setSkillPanelView(view, { focus = true } = {}) {
+  const next = ['list', 'install', 'expert'].includes(view) ? view : 'list';
+  state.skillPanelView = next;
+  els.skillListView.hidden = next !== 'list';
+  els.skillForm.hidden = next !== 'install';
+  els.expertForm.hidden = next !== 'expert';
+  closeSkillAddMenu();
+  if (!focus) return;
+  if (next === 'install') {
+    if (state.skillSource === 'zip') els.skillPickZip.focus();
+    else if (state.skillSource === 'dir') els.skillPickDir.focus();
+    else els.skillRepo.focus();
+  } else if (next === 'expert') {
+    els.expertName.focus();
+  } else {
+    els.skillAdd.focus();
+  }
+}
+
+function resetSkillPanelView() {
+  els.skillForm.reset();
+  resetLocalSkillImport();
+  resetExpertForm();
+  state.skillSource = 'git';
+  setSkillSource('git');
+  setSkillPanelView('list', { focus: false });
+}
+
+function openSkillInstallForm() {
+  els.skillForm.reset();
+  resetLocalSkillImport();
+  state.skillSource = 'git';
+  setSkillSource('git');
+  setSkillPanelView('install');
+}
+
+function openExpertForm(expert = null) {
+  resetExpertForm();
+  if (expert) {
+    state.expertEditingId = expert.id;
+    els.expertName.value = expert.name;
+    els.expertModel.value = expert.model === 'default' ? '' : expert.model;
+    els.expertPermission.value = expert.permissionMode || 'auto';
+    els.expertSkills.value = (expert.skills || []).join(', ');
+    els.expertPrompt.value = expert.prompt || '';
+    els.expertFormTitle.textContent = '编辑专家预设';
+  }
+  setSkillPanelView('expert');
+}
+
+function backToSkillList({ focus = true } = {}) {
+  els.skillForm.reset();
+  resetLocalSkillImport();
+  resetExpertForm();
+  state.skillSource = 'git';
+  setSkillSource('git');
+  setSkillPanelView('list', { focus });
+}
+
 async function refreshSkills() {
   els.skillsList.innerHTML = '';
   const loading = document.createElement('div');
@@ -4528,7 +5310,7 @@ async function refreshSkills() {
     if (!result.skills || result.skills.length === 0) {
       const hint = document.createElement('div');
       hint.className = 'empty-hint';
-      hint.textContent = '还没有安装技能。填入 GitHub 仓库地址即可从仓库安装。';
+      hint.textContent = '还没有安装技能。点右上角「＋ 新增 → 安装技能」从 Git、本地目录或 ZIP 安装。';
       els.skillsList.appendChild(hint);
       return;
     }
@@ -4567,6 +5349,7 @@ async function refreshSkills() {
 
 async function installSkillFromForm(event) {
   event.preventDefault();
+  if (state.skillPanelView !== 'install' || state.skillSource !== 'git') return;
   setFormError(els.skillFormError, '');
   const repoUrl = els.skillRepo.value.trim();
   if (!repoUrl) {
@@ -4581,7 +5364,7 @@ async function installSkillFromForm(event) {
       subpath: els.skillSubpath.value.trim(),
     });
     if (!result?.ok) throw new Error(result?.error || '安装失败');
-    els.skillForm.reset();
+    backToSkillList({ focus: false });
     await refreshSkills();
     appendNotice(`技能「${result.name}」已安装。重启会话后生效。`);
   } catch (error) {
@@ -4590,6 +5373,277 @@ async function installSkillFromForm(event) {
     els.skillInstall.disabled = false;
     els.skillInstall.textContent = '安装技能';
   }
+}
+
+function resetLocalSkillImport() {
+  state.skillLocal = { sourceType: 'dir', path: '', token: '' };
+  els.skillLocalPath.value = '';
+  els.skillLocalPreview.hidden = true;
+  els.skillLocalPreview.textContent = '';
+  els.skillLocalInstall.disabled = true;
+  els.skillLocalStatus.textContent = '';
+}
+
+async function pickLocalSkill(sourceType) {
+  try {
+    const result =
+      sourceType === 'zip'
+        ? await window.desk.pickSkillArchive()
+        : await window.desk.pickSkillDir();
+    if (!result?.ok) throw new Error(result?.error || '选择失败');
+    if (!result.path) return;
+    state.skillLocal = { sourceType, path: result.path, token: '' };
+    els.skillLocalPath.value = result.path;
+    els.skillLocalPreview.hidden = true;
+    els.skillLocalInstall.disabled = true;
+    els.skillLocalStatus.textContent = '已选择，点击“检查”预览技能信息';
+  } catch (error) {
+    els.skillLocalStatus.textContent = error?.message || String(error);
+  }
+}
+
+async function inspectLocalSkill() {
+  if (!state.skillLocal.path) {
+    els.skillLocalStatus.textContent = '请先选择目录或 ZIP';
+    return;
+  }
+  els.skillInspect.disabled = true;
+  els.skillLocalStatus.textContent = '正在检查…';
+  try {
+    const result = await window.desk.inspectLocalSkill({
+      sourceType: state.skillLocal.sourceType,
+      path: state.skillLocal.path,
+    });
+    if (!result?.ok) throw new Error(result?.error || '检查失败');
+    state.skillLocal.token = result.token;
+    const parts = [`技能：${result.name}`];
+    if (result.description) parts.push(result.description);
+    if (result.warnings.length > 0) {
+      parts.push(
+        `检测到 WorkBuddy 专用变量或路径（${result.warnings.join('、')}），导入后可能需要手动调整`
+      );
+    }
+    els.skillLocalPreview.textContent = parts.join('\n');
+    els.skillLocalPreview.hidden = false;
+    els.skillLocalInstall.disabled = false;
+    els.skillLocalStatus.textContent = '检查完成，可安装';
+  } catch (error) {
+    els.skillLocalStatus.textContent = `检查失败：${error?.message || error}`;
+  } finally {
+    els.skillInspect.disabled = false;
+  }
+}
+
+async function installLocalSkill() {
+  if (!state.skillLocal.token) {
+    els.skillLocalStatus.textContent = '请先检查技能包';
+    return;
+  }
+  els.skillLocalInstall.disabled = true;
+  els.skillLocalStatus.textContent = '正在安装…';
+  try {
+    const result = await window.desk.installLocalSkill(state.skillLocal.token);
+    if (!result?.ok) throw new Error(result?.error || '安装失败');
+    backToSkillList({ focus: false });
+    await refreshSkills();
+    appendNotice(`技能「${result.name}」已安装。重启会话后生效。`);
+  } catch (error) {
+    els.skillLocalStatus.textContent = `安装失败：${error?.message || error}`;
+    els.skillLocalInstall.disabled = false;
+  }
+}
+
+async function refreshExperts() {
+  try {
+    const result = await window.desk.listExperts();
+    if (!result?.ok) throw new Error(result?.error || '读取专家失败');
+    state.experts = result.experts || [];
+    renderExperts();
+  } catch (error) {
+    els.expertList.textContent = `读取专家失败：${error?.message || error}`;
+  }
+}
+
+function normalizeSessionPath(value) {
+  const result = String(value || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  return /^[A-Za-z]:/.test(result) ? result[0].toLowerCase() + result.slice(1) : result;
+}
+
+async function refreshWorktrees() {
+  try {
+    const result = await window.desk.listWorktrees();
+    if (!result?.ok) return;
+    state.worktrees = result.worktrees || [];
+    state.worktreeByPath = new Map(
+      state.worktrees.map((item) => [normalizeSessionPath(item.path), item])
+    );
+    renderSessionGroups();
+  } catch {
+    /* 工作树信息只影响标识和菜单 */
+  }
+}
+
+function worktreeForSession(session) {
+  return state.worktreeByPath.get(normalizeSessionPath(session?.cwd)) || null;
+}
+
+async function applySessionWorktree(session) {
+  const worktree = worktreeForSession(session);
+  if (!worktree) return;
+  try {
+    const result = await window.desk.getWorktreeSummary(worktree.id);
+    if (!result?.ok) throw new Error(result?.error || '读取工作树失败');
+    const summary = result.summary || {};
+    const files = Array.isArray(summary.changed) ? summary.changed.length : 0;
+    const untracked = Array.isArray(summary.untracked) ? summary.untracked.length : 0;
+    const detail = summary.stat ? `\n\n${summary.stat}` : '';
+    if (
+      !window.confirm(
+        `把工作树的 ${files} 个已跟踪文件改动应用到主仓库？` +
+          (untracked ? `\n另有 ${untracked} 个未跟踪文件不会自动复制。` : '') +
+          detail
+      )
+    ) {
+      return;
+    }
+    const applied = await window.desk.applyWorktree(worktree.id);
+    if (!applied?.ok) throw new Error(applied?.error || '应用失败');
+    appendNotice(
+      `工作树改动已应用到 ${worktree.repoRoot}${
+        applied.untracked?.length ? `，${applied.untracked.length} 个未跟踪文件需手动处理` : ''
+      }`
+    );
+    refreshWorktrees();
+  } catch (error) {
+    showError(error?.message || String(error));
+  }
+}
+
+async function removeSessionWorktree(session) {
+  const worktree = worktreeForSession(session);
+  if (!worktree) return;
+  if (!window.confirm(`删除工作树「${worktree.path}」？未应用的改动会丢失。`)) return;
+  try {
+    const key = state.sessionKeys.get(session.sessionId) || session.sessionId;
+    await window.desk.closeSession({ key });
+    closeSessionBackend(session.sessionId);
+    if (state.sessionId === session.sessionId) await newSession();
+    const result = await window.desk.removeWorktree(worktree.id, true);
+    if (!result?.ok) throw new Error(result?.error || '删除失败');
+    state.worktreeByPath.delete(normalizeSessionPath(worktree.path));
+    state.worktrees = state.worktrees.filter((item) => item.id !== worktree.id);
+    renderSessionGroups();
+    appendNotice('工作树已删除');
+  } catch (error) {
+    showError(error?.message || String(error));
+  }
+}
+
+function resetExpertForm() {
+  state.expertEditingId = '';
+  els.expertForm.reset();
+  els.expertPermission.value = 'auto';
+  els.expertFormTitle.textContent = '新建专家预设';
+  setFormError(els.expertFormError, '');
+}
+
+function renderExperts() {
+  els.expertList.replaceChildren();
+  if (state.experts.length === 0) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = '还没有专家预设。点右上角「＋ 新增 → 新建专家预设」创建。';
+    els.expertList.appendChild(hint);
+    return;
+  }
+  for (const expert of state.experts) {
+    const row = document.createElement('div');
+    row.className = 'skill-item';
+    const main = document.createElement('div');
+    main.className = 'skill-main';
+    const name = document.createElement('div');
+    name.className = 'skill-name';
+    name.textContent = expert.name;
+    const desc = document.createElement('div');
+    desc.className = 'skill-description';
+    desc.textContent = `${permissionModeInfo(expert.permissionMode).label} · ${
+      expert.model || 'default'
+    }${expert.skills?.length ? ` · ${expert.skills.length} 个技能` : ''}`;
+    main.append(name, desc);
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.className = 'ghost-button small-button';
+    apply.textContent = '应用';
+    apply.addEventListener('click', () => applyExpert(expert));
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'ghost-button small-button';
+    edit.textContent = '编辑';
+    edit.addEventListener('click', () => editExpert(expert));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ghost-button small-button danger';
+    remove.textContent = '删除';
+    remove.addEventListener('click', async () => {
+      if (!window.confirm(`删除专家「${expert.name}」？`)) return;
+      const result = await window.desk.removeExpert(expert.id);
+      if (!result?.ok) return showError(result?.error || '删除失败');
+      await refreshExperts();
+    });
+    row.append(main, apply, edit, remove);
+    els.expertList.appendChild(row);
+  }
+}
+
+function editExpert(expert) {
+  openExpertForm(expert);
+}
+
+async function saveExpertForm(event) {
+  event.preventDefault();
+  setFormError(els.expertFormError, '');
+  const payload = {
+    id: state.expertEditingId || undefined,
+    name: els.expertName.value.trim(),
+    prompt: els.expertPrompt.value.trim(),
+    model: els.expertModel.value.trim(),
+    permissionMode: els.expertPermission.value,
+    skills: els.expertSkills.value
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  };
+  els.expertSave.disabled = true;
+  try {
+    const result = await window.desk.saveExpert(payload);
+    if (!result?.ok) throw new Error(result?.error || '保存失败');
+    resetExpertForm();
+    setSkillPanelView('list');
+    await refreshExperts();
+    appendNotice(`专家「${result.expert.name}」已保存。`);
+  } catch (error) {
+    setFormError(els.expertFormError, error?.message || String(error));
+  } finally {
+    els.expertSave.disabled = false;
+  }
+}
+
+async function applyExpert(expert) {
+  els.settingsModal.hidden = true;
+  const previousCwd = state.cwd;
+  state.pendingExpertId = expert.id;
+  state.model = expert.model || 'default';
+  state.effortLevel = expert.effortLevel || '';
+  state.permissionMode = permissionModeInfo(expert.permissionMode).value;
+  renderPermissionMode(state.permissionMode);
+  await newSession();
+  if (previousCwd) setCwd(previousCwd, false, false);
+  const prefs = currentSessionPrefs();
+  if (state.activeKey) state.prefsByKey.set(state.activeKey, prefs);
+  renderModelControl();
+  appendNotice(`已应用专家「${expert.name}」，发送第一条消息时生效。`);
 }
 
 async function deleteSkill(skill) {
@@ -4768,14 +5822,203 @@ async function saveGlobalRules() {
   }
 }
 
+function projectRulesCwd() {
+  const key = state.activeKey;
+  return (key && state.cwdByKey.get(key)) || state.cwd || '';
+}
+
+function projectRulesTarget() {
+  return { cwd: projectRulesCwd(), kind: els.projectRulesKind.value };
+}
+
+function isProjectRulesPanelOpen() {
+  return !els.settingsModal.hidden && state.settingsTab === 'project-rules';
+}
+
+function isProjectRulesDirty() {
+  return els.projectRulesText.value !== state.projectRulesLoadedContent;
+}
+
+function discardProjectRulesDraft() {
+  els.projectRulesText.value = state.projectRulesLoadedContent;
+  state.projectRulesLoadedCwd = '';
+  state.projectRulesLoadedKind = '';
+  state.projectRulesPromptTarget = '';
+  els.projectRulesFiles.hidden = true;
+  els.projectRulesFiles.textContent = '';
+}
+
+function syncProjectRulesPanel({ force = false } = {}) {
+  if (!isProjectRulesPanelOpen()) return;
+  const { cwd, kind } = projectRulesTarget();
+  const targetChanged =
+    cwd !== state.projectRulesLoadedCwd || kind !== state.projectRulesLoadedKind;
+  const dirty = isProjectRulesDirty();
+
+  if (!targetChanged) {
+    if (!force || dirty) return;
+    loadProjectRules({ force: true });
+    return;
+  }
+
+  if (dirty) {
+    const signature = `${cwd}\0${kind}`;
+    if (state.projectRulesPromptTarget === signature) return;
+    const message = cwd
+      ? '当前对话已切换项目，项目规范还有未保存的修改。放弃修改并加载新项目的规范吗？'
+      : '当前对话没有工作目录，项目规范还有未保存的修改。放弃修改吗？';
+    if (!window.confirm(message)) {
+      state.projectRulesPromptTarget = signature;
+      els.projectRulesStatus.textContent =
+        '对话项目已切换；当前内容不会写入新项目，请复制后点击“重新加载”。';
+      return;
+    }
+    discardProjectRulesDraft();
+  }
+  state.projectRulesPromptTarget = '';
+  loadProjectRules({ force });
+}
+
+async function loadProjectRules({ force = false } = {}) {
+  const { cwd, kind } = projectRulesTarget();
+  const sameTarget =
+    cwd === state.projectRulesLoadedCwd && kind === state.projectRulesLoadedKind;
+  if (!force && sameTarget) return;
+  if (!force && isProjectRulesDirty()) return;
+  if (
+    state.projectRulesLoading &&
+    state.projectRulesRequestCwd === cwd &&
+    state.projectRulesRequestKind === kind
+  ) {
+    return;
+  }
+  const token = ++state.projectRulesLoadToken;
+  state.projectRulesRequestCwd = cwd;
+  state.projectRulesRequestKind = kind;
+  state.projectRulesLoading = true;
+  els.projectRulesText.disabled = true;
+  els.projectRulesKind.disabled = true;
+  els.projectRulesText.placeholder = '正在加载…';
+  els.projectRulesStatus.textContent = '正在加载…';
+  els.projectRulesCwd.textContent = cwd || '未选择工作目录';
+  if (!cwd) {
+    els.projectRulesText.value = '';
+    state.projectRulesLoadedContent = '';
+    state.projectRulesLoadedCwd = '';
+    state.projectRulesLoadedKind = kind;
+    els.projectRulesText.placeholder = '请先选择工作目录';
+    els.projectRulesStatus.textContent = '请先选择工作目录';
+    state.projectRulesLoading = false;
+    els.projectRulesText.disabled = false;
+    els.projectRulesKind.disabled = false;
+    return;
+  }
+  try {
+    const result = await window.desk.getProjectRules(cwd, kind);
+    if (token !== state.projectRulesLoadToken) return;
+    if (cwd !== projectRulesCwd() || kind !== els.projectRulesKind.value) return;
+    if (!result?.ok) throw new Error(result?.error || '读取失败');
+    els.projectRulesText.value = result.content || '';
+    state.projectRulesLoadedContent = els.projectRulesText.value;
+    state.projectRulesLoadedCwd = cwd;
+    state.projectRulesLoadedKind = kind;
+    state.projectRulesPromptTarget = '';
+    const kindLabel = kind === 'claude' ? '.claude/CLAUDE.md' : 'CLAUDE.md';
+    els.projectRulesText.placeholder = result.exists
+      ? '编辑项目规范…'
+      : `该项目还没有 ${kindLabel}，可直接在这里编写并保存。`;
+    els.projectRulesStatus.textContent = result.exists
+      ? '已加载，保存后对新建/恢复会话生效'
+      : '文件不存在，保存后会创建';
+    const list = await window.desk.listProjectRules(cwd);
+    if (token !== state.projectRulesLoadToken) return;
+    const files = list?.ok ? list.files || [] : [];
+    els.projectRulesFiles.hidden = files.length === 0;
+    els.projectRulesFiles.textContent = files.length
+      ? `另有 .claude/rules：${files.join('、')}`
+      : '';
+  } catch (error) {
+    if (token !== state.projectRulesLoadToken) return;
+    els.projectRulesText.placeholder = '加载失败，可点击“重新加载”再试。';
+    els.projectRulesStatus.textContent = `加载失败：${error?.message || error}`;
+  } finally {
+    if (token === state.projectRulesLoadToken) {
+      state.projectRulesLoading = false;
+      els.projectRulesText.disabled = false;
+      els.projectRulesKind.disabled = false;
+    }
+  }
+}
+
+async function saveProjectRules() {
+  const { cwd, kind } = projectRulesTarget();
+  if (!cwd) {
+    els.projectRulesStatus.textContent = '请先选择工作目录';
+    return;
+  }
+  if (state.projectRulesLoading) {
+    els.projectRulesStatus.textContent = '正在加载，请稍后再保存';
+    return;
+  }
+  if (
+    !state.projectRulesLoadedCwd ||
+    cwd !== state.projectRulesLoadedCwd ||
+    kind !== state.projectRulesLoadedKind
+  ) {
+    els.projectRulesStatus.textContent = '项目或规则文件已切换，请点击“重新加载”后再保存';
+    return;
+  }
+  const content = els.projectRulesText.value;
+  if (content === state.projectRulesLoadedContent) {
+    els.projectRulesStatus.textContent = '内容没有变化';
+    return;
+  }
+  els.projectRulesSave.disabled = true;
+  els.projectRulesStatus.textContent = '正在保存…';
+  try {
+    const result = await window.desk.saveProjectRules(cwd, kind, content);
+    if (!result?.ok) throw new Error(result?.error || '保存失败');
+    if (cwd === projectRulesCwd() && kind === els.projectRulesKind.value) {
+      state.projectRulesLoadedContent = content;
+      state.projectRulesLoadedCwd = cwd;
+      state.projectRulesLoadedKind = kind;
+      els.projectRulesText.placeholder = '编辑项目规范…';
+      els.projectRulesStatus.textContent = result.backup
+        ? '已保存（旧版本已备份）；重新打开会话后生效'
+        : '已保存；重新打开会话后生效';
+    } else {
+      els.projectRulesStatus.textContent =
+        '已保存到原项目；当前对话已切换，请重新加载当前项目规范';
+    }
+  } catch (error) {
+    els.projectRulesStatus.textContent = `保存失败：${error?.message || error}`;
+  } finally {
+    els.projectRulesSave.disabled = false;
+  }
+}
+
 function canCloseSettings() {
-  if (!isGlobalRulesDirty()) return true;
-  return window.confirm('全局规范还有未保存的修改，确定关闭吗？');
+  if (isGlobalRulesDirty()) {
+    if (!window.confirm('全局规范还有未保存的修改，确定关闭吗？')) return false;
+  }
+  if (isProjectRulesDirty()) {
+    if (!window.confirm('项目规范还有未保存的修改，确定放弃并关闭吗？')) return false;
+    discardProjectRulesDraft();
+  }
+  return true;
 }
 
 function reloadGlobalRules() {
   if (isGlobalRulesDirty() && !window.confirm('放弃未保存的修改并重新加载？')) return;
   loadGlobalRules();
+}
+
+function reloadProjectRules() {
+  if (isProjectRulesDirty()) {
+    if (!window.confirm('放弃未保存的修改并重新加载？')) return;
+    discardProjectRulesDraft();
+  }
+  loadProjectRules({ force: true });
 }
 
 async function createSessionInDir(dir) {
@@ -5004,7 +6247,13 @@ async function openPreCompactHistory(sessionId, button) {
   }
 
   const head = document.createElement('summary');
-  head.textContent = `压缩前记录 · 共 ${result.total} 条`;
+  const headTitle = document.createElement('span');
+  headTitle.className = 'precompact-title';
+  headTitle.textContent = '压缩前记录';
+  const headCount = document.createElement('span');
+  headCount.className = 'precompact-count';
+  headCount.textContent = `共 ${result.total} 条`;
+  head.append(headTitle, headCount);
   const note = document.createElement('div');
   note.className = 'precompact-note';
   note.textContent = '以下消息来自本地 transcript，位于上一次「上下文已压缩」之前。';
@@ -5073,7 +6322,8 @@ async function loadMorePreCompact() {
   renderPreCompactMessages(result.messages, view.sessionId, view.listEl, true);
   view.offset = result.nextOffset;
   view.total = result.total;
-  view.headEl.textContent = `压缩前记录 · 共 ${result.total} 条`;
+  const countEl = view.headEl.querySelector('.precompact-count');
+  if (countEl) countEl.textContent = `共 ${result.total} 条`;
   view.moreEl.hidden = !result.hasMore;
   view.moreEl.disabled = !result.hasMore;
   view.moreEl.textContent = result.hasMore ? '加载更早的压缩前记录' : '已加载全部压缩前记录';
@@ -5162,8 +6412,10 @@ async function resumeSession(session) {
   state.closedKeys.delete(key);
   state.interruptRequested = false;
   if (!els.planReviewModal.hidden) closePlanReview();
+  if (!els.changesModal.hidden) closeChangesModal();
   const dir = session.cwd || state.cwd;
   state.activeKey = key;
+  applySessionPrefs(key);
   state.sessionId = session.sessionId;
   state.sessionActive = state.startedKeys.has(key);
   renderContextBudget();
@@ -5201,6 +6453,7 @@ async function resumeSession(session) {
     }
   }
   if (dir) setCwd(dir, true, false);
+  syncProjectRulesPanel();
   updateSessionTitle(session.title);
   renderSessionGroups();
 
@@ -5443,6 +6696,8 @@ function openTicket(key, ticket) {
   else rememberActivity(key, label);
   renderTicketSurface(key, ticket);
   renderSessionGroups();
+  updateTaskCenterCounts();
+  if (!els.scheduleModal.hidden && state.schedule.tab === 'approvals') renderApprovalCenter();
 }
 
 function removeTicket(ticket) {
@@ -5452,6 +6707,8 @@ function removeTicket(ticket) {
     list.filter((item) => item !== ticket)
   );
   if (state.planReviewTicket === ticket) closePlanReview();
+  updateTaskCenterCounts();
+  if (!els.scheduleModal.hidden && state.schedule.tab === 'approvals') renderApprovalCenter();
 }
 
 function ticketResultLabel(ticket, action) {
@@ -5474,6 +6731,8 @@ function expireTicketsForKey(key) {
   );
   renderApprovals(key);
   renderSessionGroups();
+  updateTaskCenterCounts();
+  if (!els.scheduleModal.hidden && state.schedule.tab === 'approvals') renderApprovalCenter();
 }
 
 function clearApprovalDock() {
@@ -7072,11 +8331,17 @@ async function ensureSession() {
   }
   const mode = state.modeByKey.get(key) || state.permissionMode;
   state.modeByKey.set(key, mode);
+  const prefs = state.prefsByKey.get(key) || currentSessionPrefs();
+  state.prefsByKey.set(key, prefs);
   const options = {
     key,
     cwd: state.cwd,
-    model: state.model,
+    model: prefs.model,
+    effortLevel: prefs.effortLevel,
+    autoCompactWindow: prefs.autoCompactWindow,
     permissionMode: mode,
+    expertId: state.pendingExpertId || undefined,
+    useWorktree: state.settings.worktreeIsolation !== false,
   };
   const result = state.sessionId
     ? await beginSession(key, () =>
@@ -7087,8 +8352,19 @@ async function ensureSession() {
     showError(result?.error || '启动会话失败');
     return false;
   }
+  if (result.cwd) {
+    state.cwdByKey.set(key, result.cwd);
+    if (key === state.activeKey) syncProjectRulesPanel();
+  }
+  if (result.worktree) {
+    state.worktreeByPath.set(normalizeSessionPath(result.worktree.path), result.worktree);
+    state.worktrees.push(result.worktree);
+  }
+  if (result.warning) appendNotice(result.warning);
+  if (result.worktree) refreshWorktrees();
   state.startedKeys.add(key);
   state.sessionActive = true;
+  state.pendingExpertId = '';
   setSessionStatus(key, 'working');
   renderPermissionMode(mode);
   return true;
@@ -7189,6 +8465,10 @@ async function sendMessage() {
     // 新消息已经进入这个会话，历史缓存和草稿都作废
     dropHistory(state.keyToSession.get(key) || state.sessionId);
     dropDraft(key);
+    if (!steer) {
+      state.changesByKey.set(key, []);
+      state.changesTurnByKey.set(key, result.uuid || '');
+    }
     if (fromNewComposer) dropDraft(null);
     if (key !== state.activeKey) return;
     // 旧回合的 result 可能在 send IPC 返回前到达；这里重新确认新一轮仍在运行
@@ -7278,7 +8558,14 @@ async function init() {
     applyShortcutTip();
     state.conciseMode = initial.settings.conciseMode !== false;
     els.conciseMode.checked = state.conciseMode;
-    state.model = 'default';
+    els.worktreeIsolation.checked = initial.settings.worktreeIsolation !== false;
+    const initialPrefs = normalizeSessionPrefs(initial.settings);
+    state.model = initialPrefs.model;
+    state.effortLevel = initialPrefs.effortLevel;
+    state.autoCompactWindow = initialPrefs.autoCompactWindow;
+    renderModelControl();
+    updateTaskCenterCounts();
+    refreshWorktrees();
     const initialMode = state.settings.permissionMode || 'default';
     const modeValue = PERMISSION_MODES.some((item) => item.value === initialMode)
       ? initialMode
@@ -7380,6 +8667,10 @@ async function init() {
       exportSession(session);
     } else if (action === 'trash') {
       moveToTrash(session);
+    } else if (action === 'worktree-apply') {
+      applySessionWorktree(session);
+    } else if (action === 'worktree-remove') {
+      removeSessionWorktree(session);
     }
   });
 
@@ -7485,6 +8776,11 @@ async function init() {
   els.trashDeleteSelected.addEventListener('click', deleteSelectedFromTrash);
   els.trashClearAll.addEventListener('click', clearAllTrash);
 
+  els.changesClose.addEventListener('click', closeChangesModal);
+  els.changesModal.addEventListener('click', (event) => {
+    if (event.target === els.changesModal) closeChangesModal();
+  });
+  els.changesRewind.addEventListener('click', rewindFromChangesModal);
   els.planReviewClose.addEventListener('click', closePlanReview);
   els.planReviewModal.addEventListener('click', (event) => {
     if (event.target === els.planReviewModal) closePlanReview();
@@ -7504,6 +8800,12 @@ async function init() {
       state.schedule.tab = tab.dataset.scheduleTab;
       state.schedule.formVisible = false;
       renderSchedule();
+    });
+  }
+  for (const button of document.querySelectorAll('[data-task-view]')) {
+    button.addEventListener('click', () => {
+      state.taskView = button.dataset.taskView === 'all' ? 'all' : 'current';
+      renderTaskCenter();
     });
   }
   els.scheduleNew.addEventListener('click', () => openScheduleForm());
@@ -7595,6 +8897,18 @@ async function init() {
       return;
     }
     if (event.key !== 'Escape') return;
+    if (!els.skillAddMenu.hidden) {
+      closeSkillAddMenu({ restoreFocus: true });
+      return;
+    }
+    if (!els.changesModal.hidden) {
+      closeChangesModal();
+      return;
+    }
+    if (!els.modelMenu.hidden) {
+      closeModelMenu();
+      return;
+    }
     if (!els.planReviewModal.hidden) {
       closePlanReview();
       return;
@@ -7653,8 +8967,28 @@ async function init() {
   els.questionSubmit.addEventListener('click', submitQuestion);
   els.questionSkip.addEventListener('click', skipQuestion);
 
+  els.modelButton.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    els.permissionMenu.hidden = true;
+    if (!els.modelMenu.hidden) {
+      closeModelMenu();
+      return;
+    }
+    await openModelMenu();
+  });
+  els.modelMenu.addEventListener('click', (event) => event.stopPropagation());
+  els.modelCustomApply.addEventListener('click', () => {
+    const value = els.modelCustomInput.value.trim();
+    updateSessionPrefs({ model: value || 'default' });
+  });
+  els.modelCustomInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    els.modelCustomApply.click();
+  });
   els.permissionButton.addEventListener('click', (event) => {
     event.stopPropagation();
+    closeModelMenu();
     els.permissionMenu.hidden = !els.permissionMenu.hidden;
   });
   els.permissionMenu.addEventListener('click', (event) => {
@@ -7665,6 +8999,9 @@ async function init() {
     if (!els.permissionMenu.hidden && !event.target.closest('.permission-control')) {
       els.permissionMenu.hidden = true;
     }
+    if (!els.modelMenu.hidden && !event.target.closest('.model-control')) {
+      closeModelMenu();
+    }
   });
 
   document.addEventListener('mousedown', (event) => {
@@ -7673,6 +9010,9 @@ async function init() {
     }
     if (!els.dirMenu.hidden && !event.target.closest('#dir-menu')) {
       closeDirMenu();
+    }
+    if (!els.skillAddMenu.hidden && !event.target.closest('#skill-add, #skill-add-menu')) {
+      closeSkillAddMenu();
     }
   });
 
@@ -7688,6 +9028,7 @@ async function init() {
   $('open-settings').addEventListener('click', () => {
     els.trashModal.hidden = true;
     els.settingsModal.hidden = false;
+    resetSkillPanelView();
     switchSettingsTab(state.settingsTab || 'general');
     refreshProviders();
     refreshPricingStatus();
@@ -7728,17 +9069,53 @@ async function init() {
     toggleMcpForm(false);
   });
   els.mcpForm.addEventListener('submit', addMcpFromForm);
+  els.skillAdd.addEventListener('click', toggleSkillAddMenu);
+  els.skillAddInstall.addEventListener('click', openSkillInstallForm);
+  els.skillAddExpert.addEventListener('click', () => openExpertForm());
+  els.skillSourceSwitch.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-skill-source]');
+    if (button) setSkillSource(button.dataset.skillSource);
+  });
+  els.skillCancel.addEventListener('click', () => backToSkillList());
   els.skillForm.addEventListener('submit', installSkillFromForm);
+  els.skillPickDir.addEventListener('click', () => pickLocalSkill('dir'));
+  els.skillPickZip.addEventListener('click', () => pickLocalSkill('zip'));
+  els.skillInspect.addEventListener('click', inspectLocalSkill);
+  els.skillLocalInstall.addEventListener('click', installLocalSkill);
+  els.skillLocalPath.addEventListener('click', () => {
+    if (state.skillLocal.path) els.skillLocalStatus.textContent = state.skillLocal.path;
+  });
+  els.expertForm.addEventListener('submit', saveExpertForm);
+  els.expertCancel.addEventListener('click', () => backToSkillList());
   syncMcpTypeFields();
   els.globalRulesSave.addEventListener('click', saveGlobalRules);
   els.globalRulesReload.addEventListener('click', reloadGlobalRules);
   els.globalRulesText.addEventListener('input', () => {
     if (isGlobalRulesDirty()) els.globalRulesStatus.textContent = '有未保存的修改';
   });
+  els.projectRulesSave.addEventListener('click', saveProjectRules);
+  els.projectRulesReload.addEventListener('click', reloadProjectRules);
+  els.projectRulesKind.addEventListener('change', () => {
+    if (isProjectRulesDirty()) {
+      if (!window.confirm('切换文件会放弃未保存的修改，继续？')) {
+        els.projectRulesKind.value = state.projectRulesLoadedKind || 'root';
+        return;
+      }
+      discardProjectRulesDraft();
+    }
+    loadProjectRules({ force: true });
+  });
+  els.projectRulesText.addEventListener('input', () => {
+    if (isProjectRulesDirty()) els.projectRulesStatus.textContent = '有未保存的修改';
+  });
   els.conciseMode.addEventListener('change', () => {
     state.conciseMode = els.conciseMode.checked;
     closeToolGroup();
     window.desk.saveSettings({ conciseMode: state.conciseMode });
+  });
+  els.worktreeIsolation.addEventListener('change', () => {
+    state.settings.worktreeIsolation = els.worktreeIsolation.checked;
+    window.desk.saveSettings({ worktreeIsolation: els.worktreeIsolation.checked });
   });
   $('settings-close').addEventListener('click', () => {
     if (canCloseSettings()) els.settingsModal.hidden = true;
@@ -7800,6 +9177,9 @@ async function init() {
     state.startedKeys.delete(key);
     state.contextUsageByKey.delete(key);
     state.activityByKey.delete(key);
+    state.tasksByKey.delete(key);
+    state.todosByKey.delete(key);
+    updateTaskCenterCounts();
     if (state.uiMode === 'ticket') expireTicketsForKey(key);
     if (state.activeKey === key) {
       state.sessionActive = false;

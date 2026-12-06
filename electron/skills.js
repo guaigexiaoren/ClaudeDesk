@@ -3,20 +3,32 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SKILL_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SKILL_NAME_RE = /^[\p{L}\p{N}._-]{1,64}$/u;
 
 function sanitizeSkillName(name) {
   const value = String(name || '').trim();
-  if (!SKILL_NAME_RE.test(value) || value === '.' || value === '..') {
-    throw new Error('技能名称不合法');
-  }
-  return value;
+  if (/[\\/]/.test(value)) throw new Error('技能名称不合法');
+  if (SKILL_NAME_RE.test(value) && value !== '.' && value !== '..') return value;
+  const slugify = require('slugify');
+  const slug = slugify(value, { lower: true, strict: true, trim: true });
+  if (SKILL_NAME_RE.test(slug) && slug !== '.' && slug !== '..') return slug;
+  throw new Error('技能名称不合法，请改成字母、数字、中文、点、横线或下划线');
 }
 
 function parseSkillFrontmatter(text) {
   const source = String(text || '');
   const result = { name: '', description: '' };
   if (!source.startsWith('---')) return result;
+  try {
+    const matter = require('gray-matter');
+    const parsed = matter(source).data || {};
+    result.name = typeof parsed.name === 'string' ? parsed.name.trim() : '';
+    result.description =
+      typeof parsed.description === 'string' ? parsed.description.trim() : '';
+    return result;
+  } catch {
+    /* 兼容非标准 frontmatter，退回逐行解析 */
+  }
   const end = source.indexOf('\n---', 3);
   if (end < 0) return result;
   const block = source.slice(3, end);
@@ -126,6 +138,40 @@ function installSkillFromDir(home, sourceRoot, subpath = '') {
   return { name, description: meta?.description || '', path: target };
 }
 
+/** 检查 WorkBuddy/插件专用变量，导入前明确提示而不是盲改脚本。 */
+function skillWarnings(skillDir) {
+  const warnings = [];
+  const scan = (dir, depth) => {
+    if (depth > 3 || warnings.length >= 10) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (warnings.length >= 10) break;
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && entry.name !== '.git') scan(full, depth + 1);
+      } else if (/\.(md|txt|sh|py|js)$/i.test(entry.name)) {
+        let text = '';
+        try {
+          text = fs.readFileSync(full, 'utf8');
+        } catch {
+          continue;
+        }
+        if (/\$\{CODEBUDDY_SKILL_DIR\}|\$\{CODEBUDDY_PLUGIN_ROOT\}|\.workbuddy[\\/]/i.test(text)) {
+          warnings.push(path.relative(skillDir, full));
+        }
+      }
+    }
+  };
+  scan(skillDir, 0);
+  return warnings;
+}
+
 function removeSkill(home, name) {
   const safe = sanitizeSkillName(name);
   const target = path.join(skillsRoot(home), safe);
@@ -142,8 +188,10 @@ module.exports = {
   skillsRoot,
   sanitizeSkillName,
   parseSkillFrontmatter,
+  skillMeta,
   listSkills,
   findSkillDir,
   installSkillFromDir,
+  skillWarnings,
   removeSkill,
 };

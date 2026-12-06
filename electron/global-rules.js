@@ -23,13 +23,12 @@ function readClaudeMd(home) {
   }
 }
 
-function writeClaudeMd(home, content) {
+function writeTextAtomic(file, content) {
   if (typeof content !== 'string') throw new Error('内容格式不对');
   if (content.length > MAX_GLOBAL_RULES_LENGTH) {
     throw new Error('内容太长（最多 200KB）');
   }
 
-  const file = claudeMdPath(home);
   fs.mkdirSync(path.dirname(file), { recursive: true });
 
   let backup = null;
@@ -56,9 +55,14 @@ function writeClaudeMd(home, content) {
   return { path: file, backup, savedAt: Date.now() };
 }
 
+function writeClaudeMd(home, content) {
+  return writeTextAtomic(claudeMdPath(home), content);
+}
+
 module.exports = {
   MAX_GLOBAL_RULES_LENGTH,
   claudeMdPath,
   readClaudeMd,
   writeClaudeMd,
+  writeTextAtomic,
 };

@@ -16,6 +16,16 @@ function buildSessionGroups(sessions, trash, currentDir, options = {}) {
   const query = (options.query || '').trim().toLowerCase();
   const groups = new Map();
   const pinnedSessions = [];
+  const worktrees =
+    options.worktrees instanceof Map
+      ? options.worktrees
+      : new Map(Object.entries(options.worktrees || {}));
+  const normalize = (value) => {
+    const result = String(value || '')
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '');
+    return /^[A-Za-z]:/.test(result) ? result[0].toLowerCase() + result.slice(1) : result;
+  };
   // 按创建时间排序，会话创建后位置就固定下来，不会因为发消息而跳到最上面
   const orderTime = (session) => session.createdAt || session.lastModified || 0;
 
@@ -37,8 +47,11 @@ function buildSessionGroups(sessions, trash, currentDir, options = {}) {
       pinnedSessions.push(session);
       continue;
     }
-    const dir = session.cwd || '(未知目录)';
+    const rawDir = session.cwd || '(未知目录)';
+    const worktree = worktrees.get(normalize(rawDir));
+    const dir = worktree?.repoRoot || rawDir;
     const group = ensure(dir);
+    if (worktree) group.worktree = true;
     group.sessions.push(session);
     group.latest = Math.max(group.latest, orderTime(session));
   }
@@ -49,7 +62,9 @@ function buildSessionGroups(sessions, trash, currentDir, options = {}) {
     .map((group) => ({
       ...group,
       sessions: group.sessions.sort((a, b) => orderTime(b) - orderTime(a)),
-      name: group.dir.split(/[\\/]/).filter(Boolean).pop() || group.dir,
+      name: `${group.dir.split(/[\\/]/).filter(Boolean).pop() || group.dir}${
+        group.worktree ? ' · 工作树' : ''
+      }`,
     }))
     .sort((a, b) => b.latest - a.latest);
 

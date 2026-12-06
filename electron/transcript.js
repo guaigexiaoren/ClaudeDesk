@@ -147,8 +147,40 @@ function readPreCompactPage(file, { limit = 100, offset = 0 } = {}) {
   };
 }
 
+/** 读取某个用户消息之后、下一条用户消息之前的所有工具文件变更。 */
+function readTurnFileChanges(file, userMessageUuid) {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const { collectChangesFromMessages } = require('../renderer/file-changes');
+  const { list } = parseEntries(raw);
+  const anchor = list.findIndex((entry) => entry?.uuid === userMessageUuid);
+  if (anchor < 0) return [];
+  const picked = [];
+  for (let index = anchor + 1; index < list.length; index += 1) {
+    const entry = list[index];
+    if (entry?.type === 'user' && !entry.parent_tool_use_id) {
+      const content = entry.message?.content;
+      if (typeof content === 'string') break;
+      if (
+        Array.isArray(content) &&
+        content.length > 0 &&
+        content.some((block) => block?.type === 'text')
+      ) {
+        break;
+      }
+    }
+    if (entry?.toolUseResult) picked.push(entry);
+  }
+  return collectChangesFromMessages(picked);
+}
+
 module.exports = {
   findSessionTranscript,
   buildPreCompactMessagesFromRaw,
   readPreCompactPage,
+  readTurnFileChanges,
 };

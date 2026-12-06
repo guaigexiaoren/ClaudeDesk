@@ -17,7 +17,7 @@ ClaudeDesk 是 Claude Code 的桌面图形客户端：Electron 45 + esbuild + `@
 npm install
 npm start                  # 开发运行；prestart 会先执行 build:renderer
 npm run build:renderer     # esbuild 构建 bundle.js / bundle.css / highlight.bundle.js
-npm test                   # node --test，共 155 项单元测试
+npm test                   # node --test，共 175 项单元测试
 node --test tests/format.test.js                                     # 只跑一个测试文件
 node --test --test-name-pattern="关键词" tests/session-groups.test.js  # 只跑匹配的用例
 node tools/e2e-session.js  # 端到端冒烟：真实拉起 Claude（会消耗少量额度）
@@ -46,6 +46,11 @@ npm run dist:mac           # macOS：dmg + zip（必须在 Mac 上执行）
 - `schedule-cron.js`：定时计划的纯计算，解析 5 段 cron（`*`/列表/范围/步长，本地时区）、计算下一次运行时间和中文摘要。
 - `schedule-store.js`：`userData/schedules.json` 的计划与最近 200 条运行记录，原子读写并校验名称、提示词、频率、权限模式和结束时间。
 - `schedule-manager.js`：本地调度器，每 5 秒检查到期计划；到期后先推进下一次时间，不做错过补跑；同一时间只运行一个计划，其余到期项记「已跳过」。每次运行创建独立 `SessionManager`，无人值守时自动拒绝权限、跳过提问和计划审批，结束后写运行记录并发系统通知。
+- `session-config.js`：模型、effort、上下文档位的归一化和默认 700K 压缩线。
+- `project-rules.js`：项目 `CLAUDE.md`/`.claude/CLAUDE.md` 的安全读写，复用全局规范的原子写和备份；只允许写应用打开过的目录。
+- `worktree.js`/`worktree-store.js`：Git 工作树的创建、摘要、应用回本地和删除，记录在 `userData/worktrees.json`；工作树默认用于 Git 仓库新会话。
+- `expert-store.js`：`userData/experts.json` 的专家预设（提示词、模型、权限、技能白名单）。
+- `zip.js`：基于 yauzl 的安全 ZIP 解压，拒绝路径穿越、符号链接和超限压缩包。
 - `update-check.js`：比较 GitHub 各分支最新提交/版本与本地构建信息，纯函数可单测；构建时由 `tools/write-build-info.js` 写入 `electron/build-info.json`。
 
 ### 渲染层（`renderer/`，ESM 源码）
@@ -53,8 +58,12 @@ npm run dist:mac           # macOS：dmg + zip（必须在 Mac 上执行）
 - `app.js` 是唯一 UI 源码，由 esbuild 打包成 `bundle.js` / `bundle.css`；`highlight-entry.js` 生成按需加载的懒加载包；`quick.html` + `quick.js` 是快速提问窗口；`session-groups.js`、`format.js`、`ticket-facts.js`、`theme.js`、`accent.js`、`context-budget.js` 是可直接测试的纯函数模块。
 - 渲染层默认 `uiMode: 'ticket'`：权限审批以对话内联卡呈现，提问和计划审批在输入框上方的 `#approval-dock` 呈现；计划「拒绝并反馈」复用主输入框的反馈模式。侧栏目录可折叠并显示待审批数量；旧的 `#question-review` 面板和计划 dock 只保留为兼容路径。
 - 侧栏底部「回收站」打开与设置同风格的弹窗，可单个或勾选多个会话恢复、清空所选，也可全部清空；清空会调用 SDK 彻底删除会话文件，操作前二次确认。
-- 侧栏底部的「定时计划」打开同类弹窗，分「计划」「运行记录」两页，并复用同一弹窗显示新建/编辑表单；支持一次、每天、每周、间隔和自定义 cron，可立即运行、暂停、编辑、删除。完成/失败/超时会通过系统通知和 `schedule:run-finished` 事件刷新侧栏会话列表。
+- 侧栏底部「任务中心」打开同类弹窗，分「任务」「待审批」「定时计划」「运行记录」四页；任务页汇总 TodoWrite、子代理、后台任务和工具进度，定时计划支持一次/每天/每周/间隔/cron、立即运行、暂停、编辑、删除。完成/失败/超时会通过系统通知和 `schedule:run-finished` 事件刷新侧栏会话列表。
+- 输入框上方「模型」菜单切换模型、思考强度（low–max）和自动压缩窗口（200K/400K/700K/1M）；运行中优先通过 SDK 的 `setModel`/`applyFlagSettings` 热更新，失败时提示重开会话。
+- 每条用户消息的「本轮变更」打开 diff 弹窗：从工具结果和 transcript 读取逐文件 patch，回滚前用 `rewindFiles(dryRun:true)` 预览。
+- 设置页新增「项目规范」（当前 cwd 的 `CLAUDE.md`/`.claude/CLAUDE.md`）和「专家预设」；技能支持 Git、本地目录、ZIP 三种来源，WorkBuddy/Claude 的 `SKILL.md` 结构直接兼容，专用变量会提示。
 - 输入框左下角的上下文预算扇形通过 `session:context-usage` 读取 SDK 的 `getContextUsage({ detail: 'summary' })`，按系统/工具/记忆/对话/预留分类展示占比；SDK 不支持时只显示灰色轨道。
+- Git 仓库新会话默认在 `userData/worktrees/<repoHash>/<slug>` 的独立工作树运行，侧栏归到仓库分组并标注「工作树」；会话菜单可应用回本地或删除工作树。定时计划仍在本目录运行，不自动建工作树。
 - 关键状态集中在 `app.js` 顶部的 `state`：`activeKey`、`keyToSession/sessionKeys`、`sessionStatus`、`commandsByKey/metaByKey/modeByKey`、`historyCache/historyView`、`pendingEvents`、`switchToken`。
 - 事件流：主进程 `session:event/state/permission/question/plan/error` → preload 订阅 → `handleSessionEvent`。非当前会话只更新状态灯和后台活动计时，不渲染；当前会话才进入 `handleEvent`。
 - 切换会话用 `switchToken` 丢弃过期结果；历史只保留最近 5 个会话的内存缓存，每次只渲染最近 50 条，顶部「加载更早」按需追加。
