@@ -90,6 +90,39 @@ test('搜索按标题和目录过滤，搜索时不显示空目录', () => {
   assert.equal(none.length, 0);
 });
 
+test('当前目录是工作树路径时不会多出空分组', () => {
+  const sessions = [
+    { sessionId: 'wt', cwd: 'C:\\work\\alpha-wt', lastModified: 10, createdAt: 10 },
+    { sessionId: 'local', cwd: 'C:\\work\\alpha', lastModified: 20, createdAt: 20 },
+  ];
+  const worktrees = new Map([['c:/work/alpha-wt', { repoRoot: 'C:\\work\\alpha' }]]);
+  const groups = buildSessionGroups(sessions, [], 'C:\\work\\alpha-wt', { worktrees });
+  assert.equal(groups.length, 1, '不应出现幽灵分组');
+  assert.equal(groups[0].dir, 'C:\\work\\alpha');
+  assert.equal(groups[0].name, 'alpha · 工作树');
+  assert.deepEqual(
+    groups[0].sessions.map((session) => session.sessionId),
+    ['local', 'wt']
+  );
+});
+
+test('当前目录是工作树路径但没有会话时，归到主仓库分组并标注', () => {
+  const worktrees = new Map([['c:/work/alpha-wt', { repoRoot: 'C:\\work\\alpha' }]]);
+  const groups = buildSessionGroups([], [], 'C:\\work\\alpha-wt', { worktrees });
+  assert.equal(groups.length, 1, '不应出现幽灵分组');
+  assert.equal(groups[0].dir, 'C:\\work\\alpha');
+  assert.equal(groups[0].name, 'alpha · 工作树');
+  assert.equal(groups[0].sessions.length, 0);
+});
+
+test('当前目录不在工作树映射中时按普通目录显示', () => {
+  const worktrees = new Map([['c:/work/alpha-wt', { repoRoot: 'C:\\work\\alpha' }]]);
+  const groups = buildSessionGroups([], [], 'C:\\work\\unknown-wt', { worktrees });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].dir, 'C:\\work\\unknown-wt');
+  assert.equal(groups[0].name, 'unknown-wt');
+});
+
 test('工作树会话归到主仓库分组并标注', () => {
   const sessions = [
     { sessionId: 'wt', cwd: 'C:\\work\\alpha-wt', lastModified: 10, createdAt: 10 },

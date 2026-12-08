@@ -56,7 +56,11 @@ function buildSessionGroups(sessions, trash, currentDir, options = {}) {
     group.latest = Math.max(group.latest, orderTime(session));
   }
 
-  if (currentDir && !query) ensure(currentDir);
+  if (currentDir && !query) {
+    const worktree = worktrees.get(normalize(currentDir));
+    const group = ensure(worktree?.repoRoot || currentDir);
+    if (worktree) group.worktree = true;
+  }
 
   const normal = [...groups.values()]
     .map((group) => ({
